@@ -18,6 +18,7 @@ All data stays on your device in `localStorage`. The only exception: if you turn
 | `worker/` | Cloudflare Worker that sends daily reminders (see below) |
 | `icons/` | App icons (placeholders, replace freely, keep the file names) |
 | `tools/generate-icons.py` | Regenerates the placeholder icons (no libraries needed) |
+| `tools/stamp-build.sh` | Stamps a new build id before publishing, so installed apps update |
 
 ## Run locally
 
@@ -50,8 +51,21 @@ Hosting only serves the app files. Your goals and progress stay on your phone; o
 
 ## Updating the app later
 
-Edit files, then change `CACHE_VERSION` in `service-worker.js` (e.g. `achieved-v3`) and re-upload.
-Installed copies pick up the new version the next time they're opened (it applies on the following launch).
+Installed copies, including the iPhone Home Screen app, update themselves. Never delete and reinstall the app: that would erase its data.
+
+To publish a change:
+
+```bash
+sh tools/stamp-build.sh && git add -A && git commit -m "Describe the change" && git push
+```
+
+`tools/stamp-build.sh` writes a new `BUILD` id into `service-worker.js`. That change is what tells installed copies a new version exists. After that:
+
+- **Checks:** Achieved looks for a new version when it opens, when it comes back to the foreground (at most once a minute), and every 30 minutes while open.
+- **Download:** the new version downloads in the background and takes over from the old one.
+- **Reload:** the open app reloads once to show it. If a dialog is open or you're typing, the reload waits until you're done.
+- **Caching:** app code is fetched network first, bypassing GitHub Pages' 10-minute HTTP cache, so even without a new `BUILD` a fresh launch gets the latest files. Offline, the cached copy opens.
+- **Your data:** goals, completions, History and reminder settings live in `localStorage` and are never touched by updates or cache cleanup. The service worker registration, and with it the push subscription for reminders, is kept across updates.
 
 ## Known limitations
 

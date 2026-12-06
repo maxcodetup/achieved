@@ -1788,9 +1788,70 @@
     });
   }
 
+  // ------------------------------------------------------------------------
+  // App updates
+  // A new published version installs in the background and takes over from
+  // the old one. The open page then reloads once to show it, at an idle
+  // moment (no dialog open, not typing). Your data lives in localStorage and
+  // is untouched by updates; the worker registration (and so the push
+  // subscription for reminders) is kept.
+  // ------------------------------------------------------------------------
+
   if ('serviceWorker' in navigator && window.isSecureContext) {
-    window.addEventListener('load', () => {
-      navigator.serviceWorker.register('service-worker.js').catch(() => {});
+    const RELOAD_KEY = 'achieved:update-reload';
+    const UPDATE_CHECK_MS = 60 * 1000;
+    let registration = null;
+    let lastCheck = 0;
+    let reloadPending = false;
+    let reloading = false;
+    let hadController = !!navigator.serviceWorker.controller;
+
+    const isIdle = () => !activeSheet && !(document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName));
+
+    function reloadIfReady() {
+      if (!reloadPending || reloading || !isIdle()) return;
+      // Never reload twice in quick succession (guards against any loop).
+      const last = Number(sessionStorage.getItem(RELOAD_KEY) || 0);
+      if (Date.now() - last < 10000) { reloadPending = false; return; }
+      reloading = true;
+      sessionStorage.setItem(RELOAD_KEY, String(Date.now()));
+      location.reload();
+    }
+
+    function checkForUpdate(force) {
+      if (!registration || document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (!force && now - lastCheck < UPDATE_CHECK_MS) return;
+      lastCheck = now;
+      registration.update().catch(() => { /* offline: try again next time */ });
+    }
+
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      // The very first install taking control is not an update: no reload.
+      if (!hadController) { hadController = true; return; }
+      reloadPending = true;
+      reloadIfReady();
     });
+
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('service-worker.js', { updateViaCache: 'none' }).then((reg) => {
+        registration = reg;
+        // An older worker left waiting by a previous version: let it take over.
+        if (reg.waiting && navigator.serviceWorker.controller) reg.waiting.postMessage({ type: 'skip-waiting' });
+        checkForUpdate(true);
+      }).catch(() => {});
+    });
+
+    // Opened or brought back to the foreground: look for a new version.
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') { checkForUpdate(); reloadIfReady(); }
+    });
+    window.addEventListener('focus', () => checkForUpdate());
+    window.addEventListener('pageshow', () => checkForUpdate());
+    // A long-open app still notices new versions.
+    setInterval(() => checkForUpdate(), 30 * 60 * 1000);
+    // A dialog that postponed the reload has closed, or typing ended: try again.
+    document.addEventListener('click', () => setTimeout(reloadIfReady, 400), true);
+    document.addEventListener('focusout', () => setTimeout(reloadIfReady, 400), true);
   }
 })();
