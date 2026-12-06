@@ -5,7 +5,7 @@
  * changes to force a clean cache.
  * Your data is NOT stored here — it lives in localStorage.
  */
-const CACHE_VERSION = 'achieved-v3';
+const CACHE_VERSION = 'achieved-v4';
 
 const APP_SHELL = [
   './',

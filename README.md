@@ -56,3 +56,4 @@ Installed copies pick up the new version the next time they're opened (it applie
 - **Data lives only on the device.** Deleting the home-screen app (or clearing Safari website data) erases it. There is no sync or backup by design.
 - On iPhone, the home-screen app has storage separate from Safari tabs. Progress made in a Safari tab won't appear in the installed app.
 - The 30 days are counters, not calendar dates. Day 1 is whenever you start.
+- History (tap the clock icon on the home screen) is an append-only log stored on the device under `achieved:history`. It starts when this feature was first opened. Anything that existed before is shown as an imported baseline with no invented dates. Because days aren't calendar dates, history can't auto-mark days as missed or show an "activity date". Each event shows when it was recorded.

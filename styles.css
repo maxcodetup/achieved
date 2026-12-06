@@ -146,6 +146,51 @@ input:focus-visible {
   stroke-linecap: round;
 }
 
+/* Home: History icon sits just left of the + button */
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.icon-btn {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--text);
+  transition: background-color 120ms ease, transform 120ms ease;
+}
+.icon-btn:active { background: var(--cell); transform: scale(0.92); }
+.icon-btn svg,
+.back-btn svg,
+.row-chevron svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.icon-btn svg { width: 23px; height: 23px; stroke-width: 2; }
+
+/* History pages: back arrow top-left */
+.back-btn {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 36px;
+  max-width: 100%;
+  margin-left: -8px;
+  padding-right: 8px;
+  font-size: 17px;
+  color: var(--text);
+  transition: opacity 120ms ease;
+}
+.back-btn:active { opacity: 0.55; }
+.back-btn svg { width: 26px; height: 26px; flex: none; stroke-width: 2.2; }
+.back-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 /* ---------- Content ---------- */
 
 .content {
@@ -440,6 +485,139 @@ input:focus-visible {
   transition: transform 120ms ease, opacity 120ms ease;
 }
 .primary-btn:active { transform: scale(0.97); opacity: 0.85; }
+
+/* ---------- History ---------- */
+
+.history { padding-top: 2px; }
+
+.page-title {
+  margin: 0;
+  font-size: 30px;
+  line-height: 1.15;
+  font-weight: 700;
+  letter-spacing: -0.022em;
+  overflow-wrap: anywhere;
+}
+
+.page-sub {
+  margin: 4px 0 0;
+  font-size: 15px;
+  color: var(--text-2);
+}
+
+.list {
+  list-style: none;
+  margin: 18px 0 0;
+  padding: 0;
+  background: var(--card);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+
+.row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 10px 14px 16px;
+  text-align: left;
+  border-bottom: 1px solid var(--hairline);
+  transition: background-color 120ms ease;
+}
+.row:last-child { border-bottom: 0; }
+.row:active { background: var(--cell); }
+
+.row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.row-title {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+
+.row-sub {
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.row-count {
+  flex: none;
+  font-size: 15px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.row-chevron { flex: none; color: var(--text-3); display: grid; }
+.row-chevron svg { width: 18px; height: 18px; stroke-width: 2.4; }
+
+.tag {
+  display: inline-block;
+  vertical-align: 2px;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--cell);
+  border: 1px solid var(--cell-border);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.date-head {
+  margin: 26px 4px 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-2);
+  letter-spacing: 0.01em;
+}
+.date-head + .list { margin-top: 8px; }
+
+.event {
+  display: flex;
+  gap: 12px;
+  padding: 13px 16px 14px;
+  border-bottom: 1px solid var(--hairline);
+}
+.event:last-child { border-bottom: 0; }
+
+.event-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-top: 7px;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+.event-dot.green { background: var(--green); }
+
+.event-body { flex: 1; min-width: 0; }
+.event-body p { margin: 0; overflow-wrap: anywhere; }
+
+.event-title { font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
+.event-text { margin-top: 2px !important; font-size: 15px; }
+.event-meta { margin-top: 3px !important; font-size: 13px; color: var(--text-2); }
+
+.history-empty {
+  margin: 28px 4px 0;
+  color: var(--text-2);
+  font-size: 15px;
+}
+
+.history-note {
+  margin: 22px 4px 0;
+  color: var(--text-3);
+  font-size: 12px;
+}
 
 /* ---------- Sheets / dialogs ---------- */
 

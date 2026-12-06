@@ -10,12 +10,24 @@
        { id, name, activities: [ { id, name, days: [bool × 30] } ] }
      ]
    }
+
+   History (stored separately under HISTORY_KEY, append-only):
+   {
+     version: 1,
+     startedAt: ISO time history recording began,
+     seq: last sequence number,
+     events: [ { id, seq, at, category, type, source, goalId, goalName,
+                 activityId?, activityName?, day?, from?, to?, ... } ]
+   }
+   category: 'completion' | 'goal' | 'activity' | 'commitment'
+   source:   'manual' | 'automatic' | 'import'
    ========================================================================== */
 
 (() => {
   'use strict';
 
   const STORAGE_KEY = 'achieved:data';
+  const HISTORY_KEY = 'achieved:history';
   const SCHEMA_VERSION = 1;
   const DAYS = 30;
   const MAX_NAME = 80;
@@ -112,33 +124,130 @@
     }
   }
 
-  /** Returns true when the state was written successfully. */
-  function save() {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-      return true;
-    } catch (err) {
-      notice('Could not save. Your device storage may be full.');
-      return false;
-    }
-  }
-
   /**
-   * Apply a change, persist it, and roll back if persisting fails so the
-   * screen never shows something that isn't actually saved.
+   * Apply a change (and the history events it logs), persist both, and roll
+   * everything back if persisting fails, so the screen never shows something
+   * that isn't actually saved and history never records something that
+   * didn't happen.
    */
   function commit(mutate) {
     const snapshot = JSON.stringify(state);
-    mutate();
-    if (!save()) {
+    const eventCount = historyLog.events.length;
+    const seq = historyLog.seq;
+    const rollback = () => {
       state = JSON.parse(snapshot);
+      historyLog.events.length = eventCount; // drop only the unsaved new events
+      historyLog.seq = seq;
       render();
+    };
+
+    mutate();
+
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch (err) {
+      rollback();
+      notice('Could not save. Your device storage may be full.');
+      return false;
+    }
+    try {
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(historyLog));
+    } catch (err) {
+      try { localStorage.setItem(STORAGE_KEY, snapshot); } catch (_) { /* ignore */ }
+      rollback();
+      notice('Could not save. Your device storage may be full.');
       return false;
     }
     return true;
   }
 
+  // ------------------------------------------------------------------------
+  // History: append-only event log
+  // ------------------------------------------------------------------------
+
+  const CATEGORIES = [
+    { key: 'completion', title: 'Task completion history', desc: 'Days marked and unmarked' },
+    { key: 'goal', title: 'Goal updates history', desc: 'Goal created, renamed or deleted' },
+    { key: 'activity', title: 'Activity updates history', desc: 'Activities added, renamed or deleted' },
+    { key: 'commitment', title: 'Commitment history', desc: '30-day commitments started and completed' },
+  ];
+  const CATEGORY_KEYS = CATEGORIES.map((c) => c.key);
+
+  let historyLog = null;
+
+  function emptyHistory() {
+    return { version: 1, startedAt: new Date().toISOString(), seq: 0, events: [] };
+  }
+
+  /** Returns the stored log, or null when there is none yet (or it was unreadable). */
+  function loadHistory() {
+    let raw = null;
+    try { raw = localStorage.getItem(HISTORY_KEY); } catch (err) { return null; }
+    if (raw == null) return null;
+    try {
+      const data = JSON.parse(raw);
+      const events = (Array.isArray(data.events) ? data.events : []).filter(
+        (e) => e && typeof e === 'object' && typeof e.id === 'string' && CATEGORY_KEYS.includes(e.category)
+      );
+      const maxSeq = events.reduce((m, e) => Math.max(m, Number(e.seq) || 0), 0);
+      return {
+        version: 1,
+        startedAt: typeof data.startedAt === 'string' ? data.startedAt : new Date().toISOString(),
+        seq: Math.max(Number(data.seq) || 0, maxSeq),
+        events,
+      };
+    } catch (err) {
+      try { localStorage.setItem(HISTORY_KEY + ':unreadable:' + Date.now(), raw); } catch (_) { /* ignore */ }
+      notice('History could not be read. A copy was kept aside.');
+      return null;
+    }
+  }
+
+  /** Append one event. Must be called inside commit() so it is saved or rolled back. */
+  function logEvent(fields) {
+    historyLog.seq += 1;
+    historyLog.events.push(Object.assign(
+      { id: uid(), seq: historyLog.seq, at: new Date().toISOString(), source: 'manual' },
+      fields
+    ));
+  }
+
+  const goalRef = (goal) => ({ goalId: goal.id, goalName: goal.name });
+  const activityRef = (goal, activity) =>
+    ({ goalId: goal.id, goalName: goal.name, activityId: activity.id, activityName: activity.name });
+
+  /**
+   * First run with history: record what already exists as a clearly marked
+   * baseline. Nothing about *when* earlier actions happened is known, so no
+   * earlier timestamps are invented; every baseline event carries the time
+   * of the import itself and source 'import'.
+   */
+  function createBaseline() {
+    historyLog = emptyHistory();
+    for (const goal of state.goals) {
+      logEvent(Object.assign({ category: 'goal', type: 'imported', source: 'import',
+        activityCount: goal.activities.length }, goalRef(goal)));
+      for (const activity of goal.activities) {
+        const ref = activityRef(goal, activity);
+        const doneDays = activity.days.map((d, i) => (d ? i + 1 : 0)).filter(Boolean);
+        logEvent(Object.assign({ category: 'activity', type: 'imported', source: 'import' }, ref));
+        if (doneDays.length) {
+          logEvent(Object.assign({ category: 'completion', type: 'imported', source: 'import', days: doneDays }, ref));
+        }
+        logEvent(Object.assign({ category: 'commitment', type: 'imported', source: 'import',
+          completed: doneDays.length }, ref));
+      }
+    }
+    try {
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(historyLog));
+    } catch (err) {
+      notice('History could not be saved. Your device storage may be full.');
+    }
+  }
+
   let state = load();
+  historyLog = loadHistory();
+  if (!historyLog) createBaseline();
 
   // Ask the browser to treat our storage as persistent (best effort).
   if (navigator.storage && typeof navigator.storage.persist === 'function') {
@@ -147,8 +256,9 @@
 
   // Keep multiple open tabs in sync.
   window.addEventListener('storage', (e) => {
-    if (e.key === STORAGE_KEY) {
+    if (e.key === STORAGE_KEY || e.key === HISTORY_KEY) {
       state = load();
+      historyLog = loadHistory() || historyLog;
       render();
     }
   });
@@ -276,7 +386,7 @@
       </section>`;
   }
 
-  function render() {
+  function renderHome() {
     if (state.goals.length === 0) {
       app.innerHTML = `
         <div class="empty">
@@ -287,6 +397,292 @@
       return;
     }
     app.innerHTML = state.goals.map(renderGoal).join('');
+  }
+
+
+  // ------------------------------------------------------------------------
+  // Routing:  #/ (home) → #/history → #/history/<goalId> → #/history/<goalId>/<category>
+  // ------------------------------------------------------------------------
+
+  const ICON_HISTORY =
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>';
+  const ICON_BACK =
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>';
+  const ICON_CHEVRON =
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>';
+
+  const topbarInner = document.querySelector('.topbar-inner');
+
+  function getRoute() {
+    const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map((p) => {
+      try { return decodeURIComponent(p); } catch (_) { return p; }
+    });
+    if (parts[0] !== 'history') return { view: 'home' };
+    if (!parts[1]) return { view: 'goals' };
+    if (!parts[2] || !CATEGORY_KEYS.includes(parts[2])) return { view: 'goal', goalId: parts[1] };
+    return { view: 'category', goalId: parts[1], category: parts[2] };
+  }
+
+  const hrefGoals = () => '#/history';
+  const hrefGoal = (goalId) => '#/history/' + encodeURIComponent(goalId);
+  const hrefCategory = (goalId, key) => hrefGoal(goalId) + '/' + key;
+
+  function parentOf(route) {
+    if (route.view === 'category') return { href: hrefGoal(route.goalId), label: historyGoal(route.goalId).name };
+    if (route.view === 'goal') return { href: hrefGoals(), label: 'History' };
+    return { href: '#/', label: 'Achieved' };
+  }
+
+  // In-app forward navigations, so the back arrow can pop real browser history.
+  const navStack = [];
+
+  function navigate(href) {
+    const current = getRoute().view === 'home' ? '#/' : location.hash;
+    if (href === location.hash) return;
+    navStack.push(current);
+    location.hash = href;
+  }
+
+  function goBack() {
+    const parent = parentOf(getRoute()).href;
+    const prev = navStack[navStack.length - 1];
+    if (prev !== undefined && prev === parent) {
+      navStack.pop();
+      window.history.back();
+    } else {
+      // Opened directly (e.g. after a reload): go to the parent without growing history.
+      navStack.length = 0;
+      location.replace(parent);
+    }
+  }
+
+  let lastView = location.hash;
+  window.addEventListener('hashchange', () => {
+    const route = getRoute();
+    render();
+    // Scroll to top when moving between pages (not when re-rendering the same one).
+    const key = location.hash;
+    if (key !== lastView) window.scrollTo(0, 0);
+    lastView = key;
+    if (route.view === 'home') navStack.length = 0;
+  });
+
+  // ------------------------------------------------------------------------
+  // History views
+  // ------------------------------------------------------------------------
+
+  const fmtDate = (iso) =>
+    new Date(iso).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
+  const fmtTime = (iso) =>
+    new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const q = (name) => `“${escapeHtml(name)}”`;
+
+  function dayRanges(days) {
+    const out = [];
+    for (let i = 0; i < days.length; i++) {
+      let j = i;
+      while (j + 1 < days.length && days[j + 1] === days[j] + 1) j++;
+      out.push(i === j ? String(days[i]) : `${days[i]}–${days[j]}`);
+      i = j;
+    }
+    return out.join(', ');
+  }
+
+  /** Everything history knows about a goal, including deleted ones. */
+  function historyGoal(goalId) {
+    const live = findGoal(goalId);
+    const events = historyLog.events.filter((e) => e.goalId === goalId);
+    const latest = events.reduce((a, e) => (!a || e.seq > a.seq ? e : a), null);
+    const created = events.find((e) => e.category === 'goal' && e.type === 'created');
+    const imported = events.find((e) => e.category === 'goal' && e.type === 'imported');
+    return {
+      id: goalId,
+      name: live ? live.name : latest ? latest.goalName : 'Unknown goal',
+      deleted: !live,
+      exists: !!live || events.length > 0,
+      createdAt: created ? created.at : null,
+      imported: !!imported,
+      events,
+      lastSeq: latest ? latest.seq : 0,
+    };
+  }
+
+  function allHistoryGoals() {
+    const ids = state.goals.map((g) => g.id);
+    const deleted = [];
+    for (const e of historyLog.events) {
+      if (!ids.includes(e.goalId) && !deleted.includes(e.goalId)) deleted.push(e.goalId);
+    }
+    const deletedGoals = deleted.map(historyGoal).sort((a, b) => b.lastSeq - a.lastSeq);
+    return ids.map(historyGoal).concat(deletedGoals);
+  }
+
+  function renderTopbar(route) {
+    if (route.view === 'home') {
+      topbarInner.innerHTML = `
+        <h1 class="app-title">Achieved</h1>
+        <div class="topbar-actions">
+          <button class="icon-btn" type="button" data-action="open-history" aria-label="History">${ICON_HISTORY}</button>
+          <button class="round-btn" type="button" data-action="new-goal" aria-label="New goal">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+        </div>`;
+      return;
+    }
+    const parent = parentOf(route);
+    topbarInner.innerHTML = `
+      <button class="back-btn" type="button" data-action="back" aria-label="Back to ${escapeHtml(parent.label)}">
+        ${ICON_BACK}<span>${escapeHtml(parent.label)}</span>
+      </button>`;
+  }
+
+  function renderHistoryGoals() {
+    const goals = allHistoryGoals();
+    const rows = goals.map((g) => {
+      const withRecords = CATEGORY_KEYS.filter((k) => g.events.some((e) => e.category === k)).length;
+      const created = g.createdAt
+        ? `Created ${fmtDate(g.createdAt)}`
+        : g.imported ? 'Created before history began' : 'Creation date unknown';
+      return `
+        <button type="button" class="row" data-action="nav" data-href="${escapeHtml(hrefGoal(g.id))}">
+          <span class="row-main">
+            <span class="row-title">${escapeHtml(g.name)}${g.deleted ? ' <span class="tag">Deleted</span>' : ''}</span>
+            <span class="row-sub">${created}</span>
+            <span class="row-sub">${plural(withRecords, 'category', 'categories')} with records</span>
+          </span>
+          <span class="row-chevron">${ICON_CHEVRON}</span>
+        </button>`;
+    }).join('');
+    return `
+      <h2 class="page-title">History</h2>
+      ${goals.length
+        ? `<div class="list">${rows}</div>`
+        : '<p class="history-empty">No goals yet. History appears here as soon as you create one.</p>'}`;
+  }
+
+  function renderHistoryGoal(route) {
+    const g = historyGoal(route.goalId);
+    if (!g.exists) return '<h2 class="page-title">Not found</h2><p class="history-empty">This goal has no history.</p>';
+    const rows = CATEGORIES.map((c) => {
+      const n = g.events.filter((e) => e.category === c.key).length;
+      return `
+        <button type="button" class="row" data-action="nav" data-href="${escapeHtml(hrefCategory(g.id, c.key))}">
+          <span class="row-main">
+            <span class="row-title">${c.title}</span>
+            <span class="row-sub">${n ? c.desc : 'No history yet'}</span>
+          </span>
+          <span class="row-count">${n}</span>
+          <span class="row-chevron">${ICON_CHEVRON}</span>
+        </button>`;
+    }).join('');
+    return `
+      <h2 class="page-title">${escapeHtml(g.name)}</h2>
+      <p class="page-sub">${g.deleted ? 'Deleted goal · history kept' : 'Goal history'}</p>
+      <div class="list">${rows}</div>`;
+  }
+
+  /** Turn one event into { title, text, extra, tone }. */
+  function describe(e) {
+    const act = escapeHtml(e.activityName || '');
+    const days = (n) => plural(n, 'day', 'days');
+    switch (e.category + ':' + e.type) {
+      case 'completion:day':
+        return e.to === 'completed'
+          ? { title: `${act} — Day ${e.day}`, text: 'Marked as completed', tone: 'green' }
+          : { title: `${act} — Day ${e.day}`, text: 'Changed from completed to not completed', tone: 'grey' };
+      case 'completion:imported':
+        return { title: act, text: `Already completed when history began: ${days(e.days.length)} (Day ${dayRanges(e.days)})`,
+          extra: 'When these days were marked is unknown.', tone: 'green' };
+      case 'goal:created':
+        return { title: 'Goal created', text: q(e.goalName), tone: 'grey' };
+      case 'goal:renamed':
+        return { title: 'Goal renamed', text: `${q(e.from)} → ${q(e.to)}`, tone: 'grey' };
+      case 'goal:deleted':
+        return { title: 'Goal deleted', text: `${q(e.goalName)} with ${plural(e.activityCount || 0, 'activity', 'activities')}`, tone: 'grey' };
+      case 'goal:imported':
+        return { title: 'Goal existed before history began', text: `${q(e.goalName)} with ${plural(e.activityCount || 0, 'activity', 'activities')}`,
+          extra: 'Creation date unknown.', tone: 'grey' };
+      case 'activity:created':
+        return { title: act, text: 'Activity created', tone: 'grey' };
+      case 'activity:renamed':
+        return { title: 'Activity renamed', text: `${q(e.from)} → ${q(e.to)}`, tone: 'grey' };
+      case 'activity:deleted':
+        return { title: act, text: `Activity deleted${e.reason === 'goal-deleted' ? ' with its goal' : ''} · had ${e.completed || 0}/${DAYS} days completed`, tone: 'grey' };
+      case 'activity:imported':
+        return { title: act, text: 'Activity existed before history began', extra: 'Creation date unknown.', tone: 'grey' };
+      case 'commitment:started':
+        return { title: act, text: '30-day commitment started', tone: 'grey' };
+      case 'commitment:cycle-completed':
+        return { title: act, text: `30-day cycle completed — Day ${e.day} was the last one marked`, tone: 'green' };
+      case 'commitment:cycle-reopened':
+        return { title: act, text: `30-day cycle no longer complete — Day ${e.day} was unmarked`, tone: 'grey' };
+      case 'commitment:imported':
+        return e.completed === DAYS
+          ? { title: act, text: '30-day cycle already complete when history began', extra: 'Start and completion dates unknown.', tone: 'green' }
+          : { title: act, text: `Commitment in progress when history began · ${e.completed || 0}/${DAYS} days`, extra: 'Start date unknown.', tone: 'grey' };
+      default:
+        return { title: escapeHtml(e.type || 'Event'), text: '', tone: 'grey' };
+    }
+  }
+
+  function renderHistoryCategory(route) {
+    const g = historyGoal(route.goalId);
+    const cat = CATEGORIES.find((c) => c.key === route.category);
+    const events = g.events.filter((e) => e.category === cat.key).sort((a, b) => b.seq - a.seq);
+
+    let body = '';
+    if (!events.length) {
+      body = '<p class="history-empty">No history yet.</p>';
+    } else {
+      const groups = [];
+      for (const e of events) {
+        const label = fmtDate(e.at);
+        const last = groups[groups.length - 1];
+        if (last && last.label === label) last.items.push(e);
+        else groups.push({ label, items: [e] });
+      }
+      body = groups.map((grp) => `
+        <h3 class="date-head">${grp.label}</h3>
+        <ol class="list events">
+          ${grp.items.map((e) => {
+            const d = describe(e);
+            const meta = e.source === 'import'
+              ? `Imported at ${fmtTime(e.at)}, when history recording began`
+              : `Recorded at ${fmtTime(e.at)} · ${e.source === 'automatic' ? 'Automatic' : 'Manual'}`;
+            return `
+              <li class="event">
+                <span class="event-dot ${d.tone}" aria-hidden="true"></span>
+                <div class="event-body">
+                  <p class="event-title">${d.title}</p>
+                  ${d.text ? `<p class="event-text">${d.text}</p>` : ''}
+                  ${d.extra ? `<p class="event-meta">${d.extra}</p>` : ''}
+                  <p class="event-meta">${meta}</p>
+                </div>
+              </li>`;
+          }).join('')}
+        </ol>`).join('');
+    }
+    const note = cat.key === 'completion'
+      ? '<p class="history-note">Days are 30 counters, not calendar dates, so each event shows when it was recorded.</p>'
+      : '';
+    return `
+      <h2 class="page-title">${cat.title}</h2>
+      <p class="page-sub">${escapeHtml(g.name)}</p>
+      ${body}
+      ${note}`;
+  }
+
+  function render() {
+    const route = getRoute();
+    renderTopbar(route);
+    document.body.classList.toggle('in-history', route.view !== 'home');
+    if (route.view === 'home') return renderHome();
+    app.innerHTML = `<div class="history">${
+      route.view === 'goals' ? renderHistoryGoals()
+        : route.view === 'goal' ? renderHistoryGoal(route)
+        : renderHistoryCategory(route)
+    }</div>`;
   }
 
   // ------------------------------------------------------------------------
@@ -411,7 +807,10 @@
           label: 'Create', style: 'primary',
           run: (name) => {
             const goal = { id: uid(), name, activities: [] };
-            if (commit(() => state.goals.push(goal))) {
+            if (commit(() => {
+              state.goals.push(goal);
+              logEvent(Object.assign({ category: 'goal', type: 'created' }, goalRef(goal)));
+            })) {
               render();
               const el = app.querySelector(`[data-goal-id="${CSS.escape(goal.id)}"]`);
               if (el) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -436,7 +835,11 @@
           label: 'Add', style: 'primary',
           run: (name) => {
             const activity = { id: uid(), name, days: Array(DAYS).fill(false) };
-            if (commit(() => goal.activities.push(activity))) {
+            if (commit(() => {
+              goal.activities.push(activity);
+              logEvent(Object.assign({ category: 'activity', type: 'created' }, activityRef(goal, activity)));
+              logEvent(Object.assign({ category: 'commitment', type: 'started' }, activityRef(goal, activity)));
+            })) {
               render();
               const el = app.querySelector(`[data-activity-id="${CSS.escape(activity.id)}"]`);
               if (el) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -484,7 +887,13 @@
       actions: [
         {
           label: 'Save', style: 'primary',
-          run: (name) => { if (commit(() => { goal.name = name; })) render(); },
+          run: (name) => {
+            if (name === goal.name) return;
+            if (commit(() => {
+              logEvent(Object.assign({ category: 'goal', type: 'renamed', from: goal.name, to: name }, goalRef(goal)));
+              goal.name = name;
+            })) render();
+          },
         },
         { label: 'Cancel', style: 'cancel' },
       ],
@@ -501,7 +910,15 @@
       actions: [
         {
           label: 'Save', style: 'primary',
-          run: (name) => { if (commit(() => { activity.name = name; })) render(); },
+          run: (name) => {
+            if (name === activity.name) return;
+            const goal = findGoal(goalId);
+            if (commit(() => {
+              logEvent(Object.assign({ category: 'activity', type: 'renamed', from: activity.name, to: name },
+                activityRef(goal, activity)));
+              activity.name = name;
+            })) render();
+          },
         },
         { label: 'Cancel', style: 'cancel' },
       ],
@@ -521,7 +938,15 @@
         {
           label: 'Delete Goal', style: 'destructive',
           run: () => {
-            if (commit(() => { state.goals = state.goals.filter((g) => g.id !== goalId); })) render();
+            if (commit(() => {
+              // History is kept: deleting a goal only appends events.
+              for (const a of goal.activities) {
+                logEvent(Object.assign({ category: 'activity', type: 'deleted', source: 'automatic',
+                  reason: 'goal-deleted', completed: countDone(a) }, activityRef(goal, a)));
+              }
+              logEvent(Object.assign({ category: 'goal', type: 'deleted', activityCount: n }, goalRef(goal)));
+              state.goals = state.goals.filter((g) => g.id !== goalId);
+            })) render();
           },
         },
         { label: 'Cancel', style: 'cancel' },
@@ -543,7 +968,11 @@
         {
           label: 'Delete Activity', style: 'destructive',
           run: () => {
-            if (commit(() => { goal.activities = goal.activities.filter((a) => a.id !== activityId); })) render();
+            if (commit(() => {
+              logEvent(Object.assign({ category: 'activity', type: 'deleted', completed: done },
+                activityRef(goal, activity)));
+              goal.activities = goal.activities.filter((a) => a.id !== activityId);
+            })) render();
           },
         },
         { label: 'Cancel', style: 'cancel' },
@@ -554,7 +983,21 @@
   function toggleDay(goalId, activityId, index, button) {
     const activity = findActivity(goalId, activityId);
     if (!activity || index < 0 || index >= DAYS) return;
-    if (!commit(() => { activity.days[index] = !activity.days[index]; })) return;
+    const goal = findGoal(goalId);
+    const before = countDone(activity);
+    if (!commit(() => {
+      const was = activity.days[index];
+      activity.days[index] = !was;
+      const ref = activityRef(goal, activity);
+      logEvent(Object.assign({ category: 'completion', type: 'day', day: index + 1,
+        from: was ? 'completed' : 'not-completed', to: was ? 'not-completed' : 'completed' }, ref));
+      const after = countDone(activity);
+      if (after === DAYS && before < DAYS) {
+        logEvent(Object.assign({ category: 'commitment', type: 'cycle-completed', source: 'automatic', day: index + 1 }, ref));
+      } else if (before === DAYS && after < DAYS) {
+        logEvent(Object.assign({ category: 'commitment', type: 'cycle-reopened', source: 'automatic', day: index + 1 }, ref));
+      }
+    })) return;
 
     // Update just this cell and its counter — no full re-render needed.
     const on = activity.days[index];
@@ -587,6 +1030,9 @@
       case 'goal-menu': return goalMenu(goalId);
       case 'activity-menu': return activityMenu(goalId, activityId);
       case 'toggle': return toggleDay(goalId, activityId, Number(el.dataset.day), el);
+      case 'open-history': return navigate(hrefGoals());
+      case 'nav': return navigate(el.dataset.href);
+      case 'back': return goBack();
     }
   });
 
