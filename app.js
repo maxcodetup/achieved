@@ -199,17 +199,77 @@
       </div>`;
   }
 
+  /** Overall progress of a goal across all of its activities. */
+  function goalStats(goal) {
+    const total = goal.activities.length * DAYS;
+    const completed = goal.activities.reduce((n, a) => n + countDone(a), 0);
+    const missed = total - completed;
+    const pct = total === 0 ? 0 : Math.round((completed / total) * 100);
+    return { total, completed, missed, pct };
+  }
+
+  function renderGoalSummary(goal) {
+    if (goal.activities.length === 0) return '';
+    const s = goalStats(goal);
+    return `
+      <div class="goal-summary">
+        <div class="stat-grid">
+          <div class="stat stat-done">
+            <span class="stat-num" data-stat="completed">${s.completed}</span>
+            <span class="stat-label">Completed</span>
+            <span class="stat-sub">Days honoured</span>
+          </div>
+          <div class="stat stat-missed">
+            <span class="stat-num" data-stat="missed">${s.missed}</span>
+            <span class="stat-label">Missed</span>
+            <span class="stat-sub">Days not honoured</span>
+          </div>
+        </div>
+        <div class="fulfil">
+          <div class="fulfil-row">
+            <span>Commitment fulfilment</span>
+            <span class="fulfil-pct" data-stat="pct">${s.pct}%</span>
+          </div>
+          <div class="bar" role="progressbar" aria-label="Commitment fulfilment" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${s.pct}">
+            <div class="bar-fill" style="width:${s.pct}%"></div>
+          </div>
+          <div class="fulfil-foot">
+            <span><span data-stat="completed">${s.completed}</span> fulfilled</span>
+            <span><span data-stat="missed">${s.missed}</span> missed</span>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  /** Refresh a goal's summary numbers in place (keeps the bar animation). */
+  function updateGoalSummary(goalEl, goal) {
+    const s = goalStats(goal);
+    goalEl.querySelectorAll('[data-stat="completed"]').forEach((el) => { el.textContent = s.completed; });
+    goalEl.querySelectorAll('[data-stat="missed"]').forEach((el) => { el.textContent = s.missed; });
+    goalEl.querySelectorAll('[data-stat="pct"]').forEach((el) => { el.textContent = s.pct + '%'; });
+    const bar = goalEl.querySelector('.bar');
+    if (bar) {
+      bar.setAttribute('aria-valuenow', s.pct);
+      bar.querySelector('.bar-fill').style.width = s.pct + '%';
+    }
+  }
+
   function renderGoal(goal) {
     const n = goal.activities.length;
     const meta = n === 0 ? 'No activities yet' : n === 1 ? '1 activity' : `${n} activities`;
+    const pct = n === 0 ? '' : `<span class="goal-pct" data-stat="pct">${goalStats(goal).pct}%</span>`;
     return `
       <section class="goal" data-goal-id="${escapeHtml(goal.id)}">
         <div class="goal-head">
-          <div class="goal-titles">
-            <h2 class="goal-name">${escapeHtml(goal.name)}</h2>
-            <p class="goal-meta">${meta}</p>
+          <div class="goal-top">
+            <div class="goal-titles">
+              <h2 class="goal-name">${escapeHtml(goal.name)}</h2>
+              <p class="goal-meta">${meta}</p>
+            </div>
+            ${pct}
+            <button type="button" class="menu-btn" data-action="goal-menu" aria-label="Options for ${escapeHtml(goal.name)}">${ICON_MORE}</button>
           </div>
-          <button type="button" class="menu-btn" data-action="goal-menu" aria-label="Options for ${escapeHtml(goal.name)}">${ICON_MORE}</button>
+          ${renderGoalSummary(goal)}
         </div>
         ${goal.activities.map((a) => renderActivity(goal, a)).join('')}
         <button type="button" class="add-activity" data-action="add-activity">${ICON_PLUS}Add Activity</button>
@@ -505,6 +565,7 @@
     count.innerHTML = countHtml(done);
     count.classList.toggle('complete', done === DAYS);
     count.setAttribute('aria-label', `${done} of ${DAYS} days`);
+    updateGoalSummary(button.closest('.goal'), findGoal(goalId));
   }
 
   // ------------------------------------------------------------------------
