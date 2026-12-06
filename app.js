@@ -7,9 +7,16 @@
    {
      version: 1,
      goals: [
-       { id, name, activities: [ { id, name, days: [bool × 30] } ] }
+       { id, name, activities: [ { id, name, days: [bool × 30],
+           time?: 'HH:MM' | null,          // commitment time (local clock)
+           startDate?: 'YYYY-MM-DD' | null, // local calendar date of Day 1
+           completions?: { [day]: { at, timeZone, offsetMinutes, activityDate,
+                                    scheduledTime, late } } } ] }
      ]
    }
+   An activity with a time AND a start date is "scheduled": its days map to
+   calendar dates and completion is locked until the commitment time.
+   Activities without a time keep the original free-counter behaviour.
 
    History (stored separately under HISTORY_KEY, append-only):
    {
@@ -64,6 +71,50 @@
   }
 
   // ------------------------------------------------------------------------
+  // Local date & time (always the device's own clock and timezone)
+  // ------------------------------------------------------------------------
+
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const isTime = (v) => typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+  function isDateKey(v) {
+    if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+    const [y, m, d] = v.split('-').map(Number);
+    const dt = new Date(y, m - 1, d);
+    return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+  }
+  const dateKey = (dt) => `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
+  const todayKey = (now = new Date()) => dateKey(now);
+
+  /** Local calendar date of day `index` (0-based). Built from y/m/d parts, so DST never shifts it. */
+  function dayDateKey(startKey, index) {
+    const [y, m, d] = startKey.split('-').map(Number);
+    return dateKey(new Date(y, m - 1, d + index));
+  }
+
+  /** The local moment a day unlocks: its calendar date at the commitment time. */
+  function unlockAt(startKey, index, time) {
+    const [y, m, d] = startKey.split('-').map(Number);
+    const [hh, mm] = time.split(':').map(Number);
+    return new Date(y, m - 1, d + index, hh, mm, 0, 0);
+  }
+
+  function fmtClock(time) {
+    const [hh, mm] = time.split(':').map(Number);
+    return new Date(2000, 0, 1, hh, mm).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  }
+  function fmtDayKey(key, withYear) {
+    const [y, m, d] = key.split('-').map(Number);
+    return new Date(y, m - 1, d).toLocaleDateString('en-US',
+      withYear ? { month: 'long', day: 'numeric', year: 'numeric' } : { month: 'short', day: 'numeric' });
+  }
+
+  function timeZoneInfo(now = new Date()) {
+    let timeZone = '';
+    try { timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (_) { /* ignore */ }
+    return { timeZone, offsetMinutes: -now.getTimezoneOffset() };
+  }
+
+  // ------------------------------------------------------------------------
   // Persistence
   // ------------------------------------------------------------------------
 
@@ -94,10 +145,21 @@
       for (const a of acts) {
         if (!a || typeof a !== 'object') continue;
         const src = Array.isArray(a.days) ? a.days : [];
+        const days = Array.from({ length: DAYS }, (_, i) => src[i] === true);
+        const completions = {};
+        if (a.completions && typeof a.completions === 'object') {
+          for (const [k, v] of Object.entries(a.completions)) {
+            const d = Number(k);
+            if (Number.isInteger(d) && d >= 1 && d <= DAYS && days[d - 1] && v && typeof v === 'object') completions[d] = v;
+          }
+        }
         goal.activities.push({
           id: safeId(a.id),
           name: cleanName(a.name) || 'Untitled activity',
-          days: Array.from({ length: DAYS }, (_, i) => src[i] === true),
+          days,
+          time: isTime(a.time) ? a.time : null,
+          startDate: isDateKey(a.startDate) ? a.startDate : null,
+          completions,
         });
       }
       state.goals.push(goal);
@@ -130,7 +192,7 @@
    * that isn't actually saved and history never records something that
    * didn't happen.
    */
-  function commit(mutate) {
+  function commit(mutate, opts = {}) {
     const snapshot = JSON.stringify(state);
     const eventCount = historyLog.events.length;
     const seq = historyLog.seq;
@@ -158,6 +220,7 @@
       notice('Could not save. Your device storage may be full.');
       return false;
     }
+    if (opts.sync !== false) scheduleSync();
     return true;
   }
 
@@ -166,10 +229,10 @@
   // ------------------------------------------------------------------------
 
   const CATEGORIES = [
-    { key: 'completion', title: 'Task completion history', desc: 'Days marked and unmarked' },
+    { key: 'completion', title: 'Task completion history', desc: 'Days completed, missed and corrected' },
     { key: 'goal', title: 'Goal updates history', desc: 'Goal created, renamed or deleted' },
     { key: 'activity', title: 'Activity updates history', desc: 'Activities added, renamed or deleted' },
-    { key: 'commitment', title: 'Commitment history', desc: '30-day commitments started and completed' },
+    { key: 'commitment', title: 'Commitment history', desc: 'Commitment times, start dates and 30-day cycles' },
   ];
   const CATEGORY_KEYS = CATEGORIES.map((c) => c.key);
 
@@ -276,6 +339,34 @@
 
   const countDone = (activity) => activity.days.reduce((n, d) => n + (d ? 1 : 0), 0);
 
+  const isScheduled = (a) => !!(a && isTime(a.time) && isDateKey(a.startDate));
+
+  /**
+   * The single source of truth for whether a day can change, used by both the
+   * UI and the completion logic:
+   *   'free'   – activity has no commitment time (original behaviour)
+   *   'future' – the day's date hasn't come yet
+   *   'locked' – it's the day, but before the commitment time
+   *   'open'   – it's the day, at or after the commitment time
+   *   'past'   – the day's date has passed (changes are retrospective corrections)
+   */
+  function dayStatus(a, index, now = new Date()) {
+    if (!isScheduled(a)) return 'free';
+    const key = dayDateKey(a.startDate, index);
+    const today = todayKey(now);
+    if (key > today) return 'future';
+    if (key < today) return 'past';
+    return now < unlockAt(a.startDate, index, a.time) ? 'locked' : 'open';
+  }
+
+  /** Index of today's day in the activity's cycle, or -1 when outside it. */
+  function todayIndex(a, now = new Date()) {
+    if (!isScheduled(a)) return -1;
+    const today = todayKey(now);
+    for (let i = 0; i < DAYS; i++) if (dayDateKey(a.startDate, i) === today) return i;
+    return -1;
+  }
+
   // ------------------------------------------------------------------------
   // Rendering
   // ------------------------------------------------------------------------
@@ -289,15 +380,54 @@
     return `<b>${done}</b>/${DAYS}`;
   }
 
+  function dayCell(activity, i, now) {
+    const on = activity.days[i];
+    const st = dayStatus(activity, i, now);
+    const cls = ['day'];
+    if (on) cls.push('done');
+    let label = `Day ${i + 1}`;
+    if (st !== 'free') {
+      const key = dayDateKey(activity.startDate, i);
+      label += `, ${fmtDayKey(key)}`;
+      const c = activity.completions && activity.completions[i + 1];
+      if (on && c && c.late) { cls.push('late'); label += ', completed late'; }
+      if (st === 'future') { cls.push('future'); label += ', upcoming'; }
+      if (st === 'locked' || st === 'open') cls.push('today');
+      if (st === 'locked' && !on) { cls.push('locked'); label += `, locked until ${fmtClock(activity.time)}`; }
+      if (st === 'past' && !on) { cls.push('missed'); label += ', missed'; }
+    }
+    return `<button type="button" class="${cls.join(' ')}" data-action="toggle" data-day="${i}" ` +
+      `aria-pressed="${on}" aria-label="${escapeHtml(label)}">${i + 1}</button>`;
+  }
+
+  /** "6:00 AM · Day 4 · Unlocks at 6:00 AM" style line for scheduled activities. */
+  function scheduleLine(activity, now) {
+    if (!isScheduled(activity)) return '';
+    const time = fmtClock(activity.time);
+    const today = todayKey(now);
+    const first = activity.startDate;
+    const last = dayDateKey(first, DAYS - 1);
+    let status;
+    if (today < first) status = `Starts ${fmtDayKey(first)}`;
+    else if (today > last) status = `Ended ${fmtDayKey(last)}`;
+    else {
+      const i = todayIndex(activity, now);
+      const st = dayStatus(activity, i, now);
+      status = activity.days[i] ? `Day ${i + 1} · Completed today`
+        : st === 'locked' ? `Day ${i + 1} · Unlocks at ${time}`
+        : `Day ${i + 1} · Open now`;
+      if (!activity.days[i] && st === 'open') {
+        status += ' <button type="button" class="sched-action" data-action="complete-today">Mark complete</button>';
+      }
+    }
+    return `<p class="activity-sched"><span class="sched-time">${time}</span><span class="sched-status">${status}</span></p>`;
+  }
+
   function renderActivity(goal, activity) {
     const done = countDone(activity);
+    const now = new Date();
     let cells = '';
-    for (let i = 0; i < DAYS; i++) {
-      const on = activity.days[i];
-      cells +=
-        `<button type="button" class="day${on ? ' done' : ''}" data-action="toggle" data-day="${i}" ` +
-        `aria-pressed="${on}" aria-label="Day ${i + 1}">${i + 1}</button>`;
-    }
+    for (let i = 0; i < DAYS; i++) cells += dayCell(activity, i, now);
     return `
       <div class="activity" data-activity-id="${escapeHtml(activity.id)}">
         <div class="activity-head">
@@ -305,6 +435,7 @@
           <span class="activity-count${done === DAYS ? ' complete' : ''}" aria-label="${done} of ${DAYS} days">${countHtml(done)}</span>
           <button type="button" class="menu-btn" data-action="activity-menu" aria-label="Options for ${escapeHtml(activity.name)}">${ICON_MORE}</button>
         </div>
+        ${scheduleLine(activity, now)}
         <div class="days" role="group" aria-label="${escapeHtml(activity.name)}: 30 days">${cells}</div>
       </div>`;
   }
@@ -396,7 +527,7 @@
         </div>`;
       return;
     }
-    app.innerHTML = state.goals.map(renderGoal).join('');
+    app.innerHTML = `<div id="reminder-slot">${bannerHtml()}</div>` + state.goals.map(renderGoal).join('');
   }
 
 
@@ -417,6 +548,7 @@
     const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map((p) => {
       try { return decodeURIComponent(p); } catch (_) { return p; }
     });
+    if (parts[0] === 'a' && parts[1] && parts[2]) return { view: 'focus', goalId: parts[1], activityId: parts[2] };
     if (parts[0] !== 'history') return { view: 'home' };
     if (!parts[1]) return { view: 'goals' };
     if (!parts[2] || !CATEGORY_KEYS.includes(parts[2])) return { view: 'goal', goalId: parts[1] };
@@ -519,7 +651,7 @@
   }
 
   function renderTopbar(route) {
-    if (route.view === 'home') {
+    if (route.view === 'home' || route.view === 'focus') {
       topbarInner.innerHTML = `
         <h1 class="app-title">Achieved</h1>
         <div class="topbar-actions">
@@ -582,6 +714,12 @@
       <div class="list">${rows}</div>`;
   }
 
+  /** "Activity date: December 6, 2026 · Scheduled 6:00 AM" for date-aware events. */
+  function actDate(e) {
+    if (!e.activityDate) return '';
+    return `Activity date: ${fmtDayKey(e.activityDate, true)}` + (e.scheduledTime ? ` · Scheduled ${fmtClock(e.scheduledTime)}` : '');
+  }
+
   /** Turn one event into { title, text, extra, tone }. */
   function describe(e) {
     const act = escapeHtml(e.activityName || '');
@@ -589,8 +727,14 @@
     switch (e.category + ':' + e.type) {
       case 'completion:day':
         return e.to === 'completed'
-          ? { title: `${act} — Day ${e.day}`, text: 'Marked as completed', tone: 'green' }
-          : { title: `${act} — Day ${e.day}`, text: 'Changed from completed to not completed', tone: 'grey' };
+          ? { title: `${act} — Day ${e.day}`, text: 'Marked as completed', extra: actDate(e), tone: 'green' }
+          : { title: `${act} — Day ${e.day}`, text: 'Changed from completed to not completed', extra: actDate(e), tone: 'grey' };
+      case 'completion:corrected':
+        return e.to === 'completed'
+          ? { title: `${act} — Day ${e.day}`, text: 'Corrected from missed to completed (late)', extra: actDate(e), tone: 'green' }
+          : { title: `${act} — Day ${e.day}`, text: 'Corrected from completed to missed', extra: actDate(e), tone: 'grey' };
+      case 'completion:missed':
+        return { title: `${act} — Day ${e.day}`, text: 'Missed', extra: actDate(e), tone: 'grey' };
       case 'completion:imported':
         return { title: act, text: `Already completed when history began: ${days(e.days.length)} (Day ${dayRanges(e.days)})`,
           extra: 'When these days were marked is unknown.', tone: 'green' };
@@ -613,6 +757,41 @@
         return { title: act, text: 'Activity existed before history began', extra: 'Creation date unknown.', tone: 'grey' };
       case 'commitment:started':
         return { title: act, text: '30-day commitment started', tone: 'grey' };
+      case 'commitment:time-set':
+        return { title: act, text: `Commitment time set to ${fmtClock(e.to)}`,
+          extra: e.startDate ? `Day 1: ${fmtDayKey(e.startDate, true)}` : '', tone: 'grey' };
+      case 'commitment:time-changed':
+        return { title: act, text: `Commitment time changed: ${fmtClock(e.from)} → ${fmtClock(e.to)}`, tone: 'grey' };
+      case 'commitment:time-removed':
+        return { title: act, text: `Commitment time removed (was ${fmtClock(e.from)})`,
+          extra: 'Days are plain counters again, with no time lock.', tone: 'grey' };
+      case 'commitment:start-changed':
+        return { title: act, text: `Day 1 date changed: ${fmtDayKey(e.from, true)} → ${fmtDayKey(e.to, true)}`, tone: 'grey' };
+      case 'commitment:permission':
+        return e.to === 'granted'
+          ? { title: 'Notifications', text: 'Notification permission granted', tone: 'grey' }
+          : { title: 'Notifications', text: `Notification permission ${e.to === 'denied' ? 'denied' : 'not granted'}`,
+            extra: 'Reminders can’t be delivered until notifications are allowed.', tone: 'grey' };
+      case 'commitment:reminder-created':
+        return { title: act, text: `Daily reminder scheduled for ${fmtClock(e.time)}`,
+          extra: `Every day, ${fmtDayKey(e.startDate, true)} – ${fmtDayKey(e.endDate, true)}`, tone: 'grey' };
+      case 'commitment:reminder-updated':
+        return { title: act, text: e.from.time !== e.to.time
+            ? `Daily reminder updated: ${fmtClock(e.from.time)} → ${fmtClock(e.to.time)}`
+            : 'Daily reminder updated',
+          extra: e.from.startDate !== e.to.startDate
+            ? `Day 1: ${fmtDayKey(e.from.startDate, true)} → ${fmtDayKey(e.to.startDate, true)}`
+            : `Every day until ${fmtDayKey(e.endDate, true)}`, tone: 'grey' };
+      case 'commitment:reminder-cancelled':
+        return { title: act, text: `Daily reminder cancelled (${fmtClock(e.time)})`, extra: ({
+          'deleted': 'The activity was deleted.',
+          'time-removed': 'The commitment time was removed.',
+          'cycle-ended': 'The 30-day cycle ended.',
+          'notifications-off': 'Notifications were turned off.',
+        })[e.reason] || '', tone: 'grey' };
+      case 'commitment:cycle-ended':
+        return { title: act, text: `30-day cycle ended · ${e.completed || 0}/${DAYS} days completed`,
+          extra: `${fmtDayKey(e.startDate, true)} – ${fmtDayKey(e.endDate, true)}`, tone: e.completed === DAYS ? 'green' : 'grey' };
       case 'commitment:cycle-completed':
         return { title: act, text: `30-day cycle completed — Day ${e.day} was the last one marked`, tone: 'green' };
       case 'commitment:cycle-reopened':
@@ -664,7 +843,7 @@
         </ol>`).join('');
     }
     const note = cat.key === 'completion'
-      ? '<p class="history-note">Days are 30 counters, not calendar dates, so each event shows when it was recorded.</p>'
+      ? '<p class="history-note">Activities without a commitment time use plain counters, so their events show only when they were recorded. Missed days are detected when Achieved is opened.</p>'
       : '';
     return `
       <h2 class="page-title">${cat.title}</h2>
@@ -676,7 +855,8 @@
   function render() {
     const route = getRoute();
     renderTopbar(route);
-    document.body.classList.toggle('in-history', route.view !== 'home');
+    document.body.classList.toggle('in-history', route.view !== 'home' && route.view !== 'focus');
+    if (route.view === 'focus') return focusActivity(route.goalId, route.activityId);
     if (route.view === 'home') return renderHome();
     app.innerHTML = `<div class="history">${
       route.view === 'goals' ? renderHistoryGoals()
@@ -706,6 +886,7 @@
         ${opts.title ? `<p class="sheet-title">${escapeHtml(opts.title)}</p>` : ''}
         ${opts.message ? `<p class="sheet-message">${escapeHtml(opts.message)}</p>` : ''}
         ${opts.input ? `<input class="sheet-input" type="text" maxlength="${MAX_NAME}" autocomplete="off" autocapitalize="sentences" enterkeyhint="done" spellcheck="true">` : ''}
+        ${opts.body || ''}
         <div class="sheet-actions">
           ${opts.actions.map((a, i) => `<button type="button" class="sheet-btn ${a.style || ''}" data-sheet-action="${i}">${escapeHtml(a.label)}</button>`).join('')}
         </div>
@@ -725,7 +906,7 @@
       const value = input ? cleanName(input.value) : undefined;
       if (input && action.style === 'primary' && !value) return;
       closeSheet();
-      if (action.run) action.run(value);
+      if (action.run) action.run(value, root);
     };
 
     root.addEventListener('click', (e) => {
@@ -760,6 +941,7 @@
       if (first) first.focus({ preventScroll: true });
     }
 
+    if (opts.onMount) opts.onMount(root);
     requestAnimationFrame(() => root.classList.add('visible'));
   }
 
@@ -822,6 +1004,56 @@
     });
   }
 
+  /** Extra fields for the activity sheet: optional commitment time + start date. */
+  function scheduleFields(activity) {
+    const time = activity && isTime(activity.time) ? activity.time : '';
+    const start = activity && isDateKey(activity.startDate) ? activity.startDate : todayKey();
+    return `
+      <div class="fields">
+        <div class="field">
+          <label class="field-label" for="f-time">Commitment time</label>
+          <div class="field-row">
+            <input id="f-time" class="field-input" type="time" name="time" value="${time}">
+            <button type="button" class="field-clear" data-clear-time${time ? '' : ' hidden'}>Clear</button>
+          </div>
+        </div>
+        <div class="field" data-start-field${time ? '' : ' hidden'}>
+          <label class="field-label" for="f-start">Day 1 date</label>
+          <input id="f-start" class="field-input" type="date" name="start" value="${start}">
+        </div>
+        <p class="field-hint" data-hint>${time
+          ? 'Each day can be marked complete from this time onward.'
+          : 'Optional. With a time, each day unlocks at that time on its date.'}</p>
+      </div>`;
+  }
+
+  function mountScheduleFields(root) {
+    const timeEl = root.querySelector('[name="time"]');
+    const clearBtn = root.querySelector('[data-clear-time]');
+    const startField = root.querySelector('[data-start-field]');
+    const hint = root.querySelector('[data-hint]');
+    const sync = () => {
+      const has = isTime(timeEl.value);
+      clearBtn.hidden = !has;
+      startField.hidden = !has;
+      hint.textContent = has
+        ? 'Each day can be marked complete from this time onward.'
+        : 'Optional. With a time, each day unlocks at that time on its date.';
+    };
+    timeEl.addEventListener('input', sync);
+    timeEl.addEventListener('change', sync);
+    clearBtn.addEventListener('click', () => { timeEl.value = ''; sync(); });
+  }
+
+  function readScheduleFields(root) {
+    const time = root.querySelector('[name="time"]').value;
+    const start = root.querySelector('[name="start"]').value;
+    return {
+      time: isTime(time) ? time : null,
+      startDate: isDateKey(start) ? start : todayKey(),
+    };
+  }
+
   function addActivity(goalId) {
     const goal = findGoal(goalId);
     if (!goal) return;
@@ -830,15 +1062,26 @@
       title: 'New Activity',
       message: goal.name,
       input: { placeholder: 'e.g. Walk for 30 minutes' },
+      body: scheduleFields(null),
+      onMount: mountScheduleFields,
       actions: [
         {
           label: 'Add', style: 'primary',
-          run: (name) => {
-            const activity = { id: uid(), name, days: Array(DAYS).fill(false) };
+          run: (name, root) => {
+            const sched = readScheduleFields(root);
+            const activity = {
+              id: uid(), name, days: Array(DAYS).fill(false), completions: {},
+              time: sched.time, startDate: sched.time ? sched.startDate : null,
+            };
             if (commit(() => {
               goal.activities.push(activity);
-              logEvent(Object.assign({ category: 'activity', type: 'created' }, activityRef(goal, activity)));
-              logEvent(Object.assign({ category: 'commitment', type: 'started' }, activityRef(goal, activity)));
+              const ref = activityRef(goal, activity);
+              logEvent(Object.assign({ category: 'activity', type: 'created' }, ref));
+              logEvent(Object.assign({ category: 'commitment', type: 'started' }, ref));
+              if (activity.time) {
+                logEvent(Object.assign({ category: 'commitment', type: 'time-set', from: null, to: activity.time,
+                  startDate: activity.startDate }, ref, timeZoneInfo()));
+              }
             })) {
               render();
               const el = app.querySelector(`[data-activity-id="${CSS.escape(activity.id)}"]`);
@@ -870,7 +1113,7 @@
     openSheet({
       title: activity.name,
       actions: [
-        { label: 'Rename Activity', run: () => renameActivity(goalId, activityId) },
+        { label: 'Edit Activity', run: () => editActivity(goalId, activityId) },
         { label: 'Delete Activity', style: 'destructive', run: () => confirmDeleteActivity(goalId, activityId) },
         { label: 'Cancel', style: 'cancel' },
       ],
@@ -900,24 +1143,47 @@
     });
   }
 
-  function renameActivity(goalId, activityId) {
+  function editActivity(goalId, activityId) {
     const activity = findActivity(goalId, activityId);
     if (!activity) return;
     openSheet({
       variant: 'alert',
-      title: 'Rename Activity',
+      title: 'Edit Activity',
       input: { value: activity.name },
+      body: scheduleFields(activity),
+      onMount: mountScheduleFields,
       actions: [
         {
           label: 'Save', style: 'primary',
-          run: (name) => {
-            if (name === activity.name) return;
+          run: (name, root) => {
             const goal = findGoal(goalId);
+            const sched = readScheduleFields(root);
+            const oldTime = isTime(activity.time) ? activity.time : null;
+            const oldStart = isDateKey(activity.startDate) ? activity.startDate : null;
+            const newStart = sched.time ? sched.startDate : oldStart; // keep the date if the time is removed
+            const changed = name !== activity.name || sched.time !== oldTime || (sched.time && newStart !== oldStart);
+            if (!changed) return;
             if (commit(() => {
-              logEvent(Object.assign({ category: 'activity', type: 'renamed', from: activity.name, to: name },
-                activityRef(goal, activity)));
-              activity.name = name;
-            })) render();
+              const ref = activityRef(goal, activity);
+              if (name !== activity.name) {
+                logEvent(Object.assign({ category: 'activity', type: 'renamed', from: activity.name, to: name }, ref));
+                activity.name = name;
+                ref.activityName = name;
+              }
+              if (sched.time !== oldTime) {
+                const type = !oldTime ? 'time-set' : !sched.time ? 'time-removed' : 'time-changed';
+                logEvent(Object.assign({ category: 'commitment', type, from: oldTime, to: sched.time,
+                  startDate: newStart }, ref, timeZoneInfo()));
+              }
+              if (sched.time && oldStart && newStart !== oldStart) {
+                logEvent(Object.assign({ category: 'commitment', type: 'start-changed', from: oldStart, to: newStart }, ref));
+              }
+              activity.time = sched.time;
+              activity.startDate = newStart;
+            })) {
+              detectMissed();
+              render();
+            }
           },
         },
         { label: 'Cancel', style: 'cancel' },
@@ -980,35 +1246,440 @@
     });
   }
 
-  function toggleDay(goalId, activityId, index, button) {
+  /**
+   * Every way of changing a day goes through here. The time lock is enforced
+   * in this logic (re-checked against the clock at the moment of the change),
+   * not just by how the button looks.
+   */
+  function toggleDay(goalId, activityId, index) {
     const activity = findActivity(goalId, activityId);
     if (!activity || index < 0 || index >= DAYS) return;
+    const st = dayStatus(activity, index);
+    const on = activity.days[index];
+
+    if (st === 'future') {
+      notice(`Day ${index + 1} is ${fmtDayKey(dayDateKey(activity.startDate, index))}. It can't be marked yet.`);
+      return;
+    }
+    if (st === 'locked' && !on) {
+      notice(`Day ${index + 1} unlocks at ${fmtClock(activity.time)}.`);
+      return;
+    }
+    if (st === 'past') {
+      const date = fmtDayKey(dayDateKey(activity.startDate, index), true);
+      openSheet({
+        title: on ? `Change Day ${index + 1} to missed?` : `Mark Day ${index + 1} as completed?`,
+        message: on
+          ? `${date}. This will be recorded in History as a correction made now.`
+          : `${date} has passed. This will be recorded in History as a late correction made now, not as on time.`,
+        actions: [
+          { label: on ? 'Change to Missed' : 'Mark Completed Late', style: on ? 'destructive' : '',
+            run: () => applyDayChange(goalId, activityId, index, true) },
+          { label: 'Cancel', style: 'cancel' },
+        ],
+      });
+      return;
+    }
+    applyDayChange(goalId, activityId, index, false);
+  }
+
+  function applyDayChange(goalId, activityId, index, isCorrection) {
     const goal = findGoal(goalId);
+    const activity = findActivity(goalId, activityId);
+    if (!goal || !activity) return;
+    const now = new Date();
+    const st = dayStatus(activity, index, now);
+    const was = activity.days[index];
+    // Re-check at the moment of change (the clock may have moved since the tap).
+    if (st === 'future' || (st === 'locked' && !was)) return;
+    if (st === 'past' && !isCorrection) return;
+
     const before = countDone(activity);
-    if (!commit(() => {
-      const was = activity.days[index];
+    const ok = commit(() => {
       activity.days[index] = !was;
+      if (!activity.completions) activity.completions = {};
       const ref = activityRef(goal, activity);
-      logEvent(Object.assign({ category: 'completion', type: 'day', day: index + 1,
-        from: was ? 'completed' : 'not-completed', to: was ? 'not-completed' : 'completed' }, ref));
+      const sched = isScheduled(activity);
+      const tz = timeZoneInfo(now);
+      const detail = sched
+        ? { activityDate: dayDateKey(activity.startDate, index), scheduledTime: activity.time }
+        : {};
+      if (!was) {
+        activity.completions[index + 1] = Object.assign(
+          { at: now.toISOString(), late: st === 'past', activityDate: detail.activityDate || null,
+            scheduledTime: detail.scheduledTime || null }, tz);
+      } else {
+        delete activity.completions[index + 1];
+      }
+      if (st === 'past') {
+        logEvent(Object.assign({ category: 'completion', type: 'corrected', day: index + 1,
+          from: was ? 'completed' : 'missed', to: was ? 'missed' : 'completed' }, ref, detail, tz));
+      } else {
+        logEvent(Object.assign({ category: 'completion', type: 'day', day: index + 1,
+          from: was ? 'completed' : 'not-completed', to: was ? 'not-completed' : 'completed' }, ref, detail, tz));
+      }
       const after = countDone(activity);
       if (after === DAYS && before < DAYS) {
         logEvent(Object.assign({ category: 'commitment', type: 'cycle-completed', source: 'automatic', day: index + 1 }, ref));
       } else if (before === DAYS && after < DAYS) {
         logEvent(Object.assign({ category: 'commitment', type: 'cycle-reopened', source: 'automatic', day: index + 1 }, ref));
       }
-    })) return;
+    });
+    if (!ok) return;
 
-    // Update just this cell and its counter — no full re-render needed.
-    const on = activity.days[index];
-    button.classList.toggle('done', on);
-    button.setAttribute('aria-pressed', String(on));
-    const done = countDone(activity);
-    const count = button.closest('.activity').querySelector('.activity-count');
-    count.innerHTML = countHtml(done);
-    count.classList.toggle('complete', done === DAYS);
-    count.setAttribute('aria-label', `${done} of ${DAYS} days`);
-    updateGoalSummary(button.closest('.goal'), findGoal(goalId));
+    // Refresh just this activity block and its goal summary.
+    const el = app.querySelector(`[data-activity-id="${CSS.escape(activityId)}"]`);
+    if (el) {
+      el.outerHTML = renderActivity(goal, activity);
+      const goalEl = app.querySelector(`[data-goal-id="${CSS.escape(goalId)}"]`);
+      if (goalEl) updateGoalSummary(goalEl, goal);
+    }
+  }
+
+  // ------------------------------------------------------------------------
+  // Keeping day states current: missed days, cycle ends, unlock times
+  // ------------------------------------------------------------------------
+
+  /**
+   * Classify passed, uncompleted days as missed and record ended cycles.
+   * Runs whenever Achieved opens or becomes active. Each is recorded once.
+   */
+  function detectMissed(now = new Date()) {
+    const seen = new Set();
+    for (const e of historyLog.events) {
+      if (e.category === 'completion' && e.type === 'missed') seen.add(`m|${e.activityId}|${e.day}|${e.activityDate}`);
+      if (e.category === 'commitment' && e.type === 'cycle-ended') seen.add(`c|${e.activityId}|${e.startDate}`);
+    }
+    const today = todayKey(now);
+    const pending = [];
+    for (const goal of state.goals) {
+      for (const a of goal.activities) {
+        if (!isScheduled(a)) continue;
+        for (let i = 0; i < DAYS; i++) {
+          const key = dayDateKey(a.startDate, i);
+          if (key >= today) break;
+          if (!a.days[i] && !seen.has(`m|${a.id}|${i + 1}|${key}`)) {
+            pending.push(Object.assign({ category: 'completion', type: 'missed', source: 'automatic', day: i + 1,
+              from: 'upcoming', to: 'missed', activityDate: key, scheduledTime: a.time }, activityRef(goal, a)));
+          }
+        }
+        const last = dayDateKey(a.startDate, DAYS - 1);
+        if (last < today && !seen.has(`c|${a.id}|${a.startDate}`)) {
+          pending.push(Object.assign({ category: 'commitment', type: 'cycle-ended', source: 'automatic',
+            startDate: a.startDate, endDate: last, completed: countDone(a) }, activityRef(goal, a)));
+        }
+      }
+    }
+    if (pending.length) commit(() => pending.forEach((ev) => logEvent(ev)));
+  }
+
+  /** Fingerprint of everything time-dependent on screen; re-render when it changes. */
+  function timeSignature(now = new Date()) {
+    let sig = todayKey(now);
+    for (const goal of state.goals) {
+      for (const a of goal.activities) {
+        if (isScheduled(a)) sig += '|' + a.id + ':' + todayIndex(a, now) + ':' + dayStatus(a, Math.max(0, todayIndex(a, now)), now);
+      }
+    }
+    return sig;
+  }
+
+  /** Milliseconds until the next unlock time or midnight, whichever is first. */
+  function msToNextBoundary(now = new Date()) {
+    const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    let next = midnight.getTime();
+    for (const goal of state.goals) {
+      for (const a of goal.activities) {
+        const i = todayIndex(a, now);
+        if (i < 0) continue;
+        const t = unlockAt(a.startDate, i, a.time).getTime();
+        if (t > now.getTime() && t < next) next = t;
+      }
+    }
+    return Math.max(250, next - now.getTime() + 250);
+  }
+
+  let lastSignature = '';
+  let boundaryTimer = null;
+  function refreshTimeState() {
+    clearTimeout(boundaryTimer);
+    if (document.visibilityState === 'hidden') return;
+    const now = new Date();
+    // setTimeout is capped (~24.8 days); this is always < 1 day.
+    boundaryTimer = setTimeout(refreshTimeState, msToNextBoundary(now));
+    const sig = timeSignature(now);
+    if (sig === lastSignature) return;
+    detectMissed(now);
+    if (activeSheet) return; // try again on the next tick, after the dialog closes
+    lastSignature = sig;
+    render();
+  }
+
+  // ------------------------------------------------------------------------
+  // Daily reminders (Web Push from the Achieved push server, see worker/)
+  // The server stores only what it needs to send reminders: activity and goal
+  // names, commitment times, Day 1 dates and completed dates.
+  // ------------------------------------------------------------------------
+
+  const PUSH_KEY = 'achieved:push';
+  const CONFIG = window.ACHIEVED_CONFIG || {};
+  const ICON_BELL =
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>';
+  let push = loadPush();
+  let syncTimer = null;
+  let syncing = false;
+
+  function loadPush() {
+    try {
+      const p = JSON.parse(localStorage.getItem(PUSH_KEY) || 'null');
+      if (p && typeof p === 'object') return Object.assign({ synced: {} }, p);
+    } catch (_) { /* ignore */ }
+    return { synced: {} };
+  }
+  function savePush() {
+    try { localStorage.setItem(PUSH_KEY, JSON.stringify(push)); } catch (_) { /* ignore */ }
+  }
+
+  const isStandalone = () =>
+    window.navigator.standalone === true || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+  const isIOS = () =>
+    /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const pushSupported = () =>
+    'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && window.isSecureContext;
+
+  /** 'unconfigured' | 'needs-install' | 'unsupported' | 'denied' | 'off' | 'on' — never optimistic. */
+  function reminderState() {
+    if (!CONFIG.pushServer || !CONFIG.vapidPublicKey) return 'unconfigured';
+    if (!pushSupported()) return isIOS() && !isStandalone() ? 'needs-install' : 'unsupported';
+    if (Notification.permission === 'denied') return 'denied';
+    if (Notification.permission !== 'granted' || !push.endpoint || !push.deviceId) return 'off';
+    return 'on';
+  }
+
+  const hasActiveSchedule = (now = new Date()) => state.goals.some((g) =>
+    g.activities.some((a) => isScheduled(a) && dayDateKey(a.startDate, DAYS - 1) >= todayKey(now)));
+
+  function bannerHtml() {
+    if (!hasActiveSchedule()) return '';
+    const box = (tone, title, text, action) => `
+      <div class="reminder-banner ${tone}" role="status">
+        <span class="reminder-icon">${ICON_BELL}</span>
+        <span class="reminder-text"><strong>${title}</strong><span>${text}</span></span>
+        ${action || ''}
+      </div>`;
+    switch (reminderState()) {
+      case 'unconfigured':
+        return box('muted', 'Daily reminders aren’t available yet', 'The reminder server hasn’t been set up.');
+      case 'needs-install':
+        return box('muted', 'Add Achieved to your Home Screen for reminders',
+          'iPhone only allows notifications for Home Screen apps: Share → Add to Home Screen.');
+      case 'unsupported':
+        return box('muted', 'Reminders aren’t supported here', 'This browser can’t receive notifications.');
+      case 'denied':
+        return box('muted', 'Notifications are blocked',
+          'Reminders need notifications. Allow them in Settings → Notifications → Achieved.');
+      case 'off':
+        return box('', 'Daily reminders are off',
+          'Notifications are needed to remind you at each commitment time.',
+          '<button type="button" class="reminder-btn" data-action="enable-reminders">Turn On</button>');
+      default:
+        if (push.lastSyncOk === false) {
+          return box('muted', 'Reminders couldn’t be updated', 'Achieved will retry when it’s online. Existing reminders still arrive.');
+        }
+        if (!push.lastSyncAt) return box('muted', 'Setting up reminders…', 'Sending your schedule to the reminder server.');
+        return box('on', 'Daily reminders on', 'A notification arrives at each commitment time.');
+    }
+  }
+
+  function renderBanner() {
+    const slot = document.getElementById('reminder-slot');
+    if (slot) slot.innerHTML = bannerHtml();
+  }
+
+  function b64urlToBytes(str) {
+    const s = str.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((str.length + 3) % 4);
+    const bin = atob(s);
+    return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  }
+  const randomSecret = () =>
+    Array.from(window.crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, '0')).join('');
+
+  const serverUrl = (path) => CONFIG.pushServer.replace(/\/+$/, '') + path;
+
+  /** What the server needs: only activities whose 30-day cycle hasn't ended. */
+  function reminderList(now = new Date()) {
+    const today = todayKey(now);
+    const list = [];
+    for (const goal of state.goals) {
+      for (const a of goal.activities) {
+        if (!isScheduled(a) || dayDateKey(a.startDate, DAYS - 1) < today) continue;
+        const completedDates = [];
+        a.days.forEach((d, i) => { if (d) completedDates.push(dayDateKey(a.startDate, i)); });
+        list.push({ activityId: a.id, goalId: goal.id, goalName: goal.name, activityName: a.name,
+          time: a.time, startDate: a.startDate, completedDates });
+      }
+    }
+    return list;
+  }
+
+  function scheduleSync(delay = 1200) {
+    if (reminderState() !== 'on') return;
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(syncReminders, delay);
+  }
+
+  async function syncReminders() {
+    if (reminderState() !== 'on') return;
+    if (syncing) { scheduleSync(2000); return; }
+    syncing = true;
+    const reminders = reminderList();
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const sub = await reg.pushManager.getSubscription();
+      if (!sub) { // the browser dropped the subscription: reminders are off, say so
+        push.endpoint = null;
+        savePush();
+        return;
+      }
+      push.endpoint = sub.endpoint;
+      const res = await fetch(serverUrl('/sync'), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ deviceId: push.deviceId, deviceSecret: push.deviceSecret, subscription: sub.toJSON(),
+          timeZone: timeZoneInfo().timeZone, reminders }),
+      });
+      if (!res.ok) throw new Error('Server responded ' + res.status);
+      push.lastSyncOk = true;
+      push.lastSyncAt = new Date().toISOString();
+      push.lastError = null;
+      recordScheduleChanges(reminders);
+      savePush();
+    } catch (err) {
+      push.lastSyncOk = false;
+      push.lastError = String((err && err.message) || err);
+      savePush();
+    } finally {
+      syncing = false;
+      if (getRoute().view === 'home') renderBanner();
+    }
+  }
+
+  /** After the server confirms a schedule, record what changed in History. */
+  function recordScheduleChanges(reminders) {
+    const prev = push.synced || {};
+    const next = {};
+    const events = [];
+    for (const r of reminders) {
+      const sig = r.time + '|' + r.startDate;
+      const ref = { goalId: r.goalId, goalName: r.goalName, activityId: r.activityId, activityName: r.activityName };
+      next[r.activityId] = Object.assign({ sig, time: r.time, startDate: r.startDate }, ref);
+      const p = prev[r.activityId];
+      const endDate = dayDateKey(r.startDate, DAYS - 1);
+      if (!p) {
+        events.push(Object.assign({ category: 'commitment', type: 'reminder-created', source: 'automatic',
+          time: r.time, startDate: r.startDate, endDate }, ref));
+      } else if (p.sig !== sig) {
+        events.push(Object.assign({ category: 'commitment', type: 'reminder-updated', source: 'automatic',
+          from: { time: p.time, startDate: p.startDate }, to: { time: r.time, startDate: r.startDate }, endDate }, ref));
+      }
+    }
+    for (const [id, p] of Object.entries(prev)) {
+      if (next[id]) continue;
+      const a = findActivity(p.goalId, id);
+      const reason = !a ? 'deleted' : !isScheduled(a) ? 'time-removed' : 'cycle-ended';
+      events.push(cancelledEvent(p, id, reason, a));
+    }
+    push.synced = next;
+    if (events.length) commit(() => events.forEach((ev) => logEvent(ev)), { sync: false });
+  }
+
+  function cancelledEvent(p, activityId, reason, activity) {
+    return { category: 'commitment', type: 'reminder-cancelled', source: 'automatic', reason, time: p.time,
+      goalId: p.goalId, goalName: p.goalName, activityId, activityName: activity ? activity.name : p.activityName };
+  }
+
+  /** Record permission changes (once per change) for goals that have commitment times. */
+  function recordPermission(permission) {
+    if (push.lastPermission === permission) return;
+    const first = push.lastPermission === undefined;
+    push.lastPermission = permission;
+    const events = [];
+    if (!(first && permission === 'default')) {
+      for (const goal of state.goals) {
+        if (goal.activities.some(isScheduled)) {
+          events.push(Object.assign({ category: 'commitment', type: 'permission', source: 'manual',
+            to: permission }, goalRef(goal)));
+        }
+      }
+    }
+    if (permission !== 'granted' && push.synced && Object.keys(push.synced).length) {
+      for (const [id, p] of Object.entries(push.synced)) {
+        events.push(cancelledEvent(p, id, 'notifications-off', findActivity(p.goalId, id)));
+      }
+      push.synced = {};
+      unregisterDevice();
+    }
+    savePush();
+    if (events.length) commit(() => events.forEach((ev) => logEvent(ev)), { sync: false });
+  }
+
+  function unregisterDevice() {
+    if (!push.deviceId || !CONFIG.pushServer) return;
+    const body = JSON.stringify({ deviceId: push.deviceId, deviceSecret: push.deviceSecret });
+    push.endpoint = null;
+    savePush();
+    fetch(serverUrl('/unregister'), { method: 'POST', headers: { 'content-type': 'application/json' }, body })
+      .catch(() => { /* server forgets dead subscriptions on its own */ });
+  }
+
+  /** Called from the "Turn On" button (a user gesture, as iOS requires). */
+  function enableReminders() {
+    if (!pushSupported()) { renderBanner(); return; }
+    Notification.requestPermission().then(async (permission) => {
+      recordPermission(permission);
+      if (permission !== 'granted') { render(); return; }
+      try {
+        const reg = await navigator.serviceWorker.ready;
+        let sub = await reg.pushManager.getSubscription();
+        if (!sub) {
+          sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64urlToBytes(CONFIG.vapidPublicKey) });
+        }
+        if (!push.deviceId) { push.deviceId = uid(); push.deviceSecret = randomSecret(); }
+        push.endpoint = sub.endpoint;
+        push.lastSyncOk = undefined;
+        push.lastSyncAt = null;
+        savePush();
+        render();
+        await syncReminders();
+      } catch (err) {
+        push.endpoint = null;
+        push.lastError = String((err && err.message) || err);
+        savePush();
+        notice('Reminders couldn’t be turned on: ' + push.lastError);
+        render();
+      }
+    });
+  }
+
+  /** Notice if permission changed in iOS Settings while Achieved was closed. */
+  function checkPermission() {
+    if (!pushSupported() || push.lastPermission === undefined) return;
+    if (Notification.permission !== push.lastPermission) {
+      recordPermission(Notification.permission);
+      if (getRoute().view === 'home') renderBanner();
+    }
+  }
+
+  /** Opened from a notification: show the dashboard focused on that activity. */
+  function focusActivity(goalId, activityId) {
+    renderHome();
+    window.history.replaceState(null, '', location.pathname + location.search + '#/');
+    lastView = location.hash;
+    const el = app.querySelector(`[data-activity-id="${CSS.escape(activityId)}"]`);
+    if (!el) { notice('That activity no longer exists.'); return; }
+    el.scrollIntoView({ block: 'center' });
+    el.classList.add('focus');
+    setTimeout(() => el.classList.remove('focus'), 2600);
   }
 
   // ------------------------------------------------------------------------
@@ -1029,7 +1700,13 @@
       case 'add-activity': return addActivity(goalId);
       case 'goal-menu': return goalMenu(goalId);
       case 'activity-menu': return activityMenu(goalId, activityId);
-      case 'toggle': return toggleDay(goalId, activityId, Number(el.dataset.day), el);
+      case 'toggle': return toggleDay(goalId, activityId, Number(el.dataset.day));
+      case 'complete-today': {
+        const a = findActivity(goalId, activityId);
+        const i = todayIndex(a);
+        return i >= 0 ? toggleDay(goalId, activityId, i) : undefined;
+      }
+      case 'enable-reminders': return enableReminders();
       case 'open-history': return navigate(hrefGoals());
       case 'nav': return navigate(el.dataset.href);
       case 'back': return goBack();
@@ -1040,7 +1717,34 @@
   // Start
   // ------------------------------------------------------------------------
 
+  detectMissed();
+  lastSignature = timeSignature();
   render();
+  boundaryTimer = setTimeout(refreshTimeState, msToNextBoundary());
+
+  // Re-evaluate locks, missed days and midnight whenever the app is active.
+  document.addEventListener('visibilitychange', refreshTimeState);
+  window.addEventListener('focus', refreshTimeState);
+  window.addEventListener('pageshow', refreshTimeState);
+  setInterval(refreshTimeState, 15000);
+
+  checkPermission();
+  scheduleSync(600);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    checkPermission();
+    scheduleSync(800);
+  });
+  // Also on focus / page show, in case visibility events don't fire.
+  window.addEventListener('focus', checkPermission);
+  window.addEventListener('pageshow', checkPermission);
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('message', (e) => {
+      if (!e.data || e.data.type !== 'open') return;
+      const hash = new URL(e.data.url, location.href).hash;
+      if (hash && hash !== location.hash) location.hash = hash; else render();
+    });
+  }
 
   if ('serviceWorker' in navigator && window.isSecureContext) {
     window.addEventListener('load', () => {

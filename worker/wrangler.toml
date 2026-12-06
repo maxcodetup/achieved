@@ -1,0 +1,18 @@
+name = "achieved-push"
+main = "src/index.js"
+compatibility_date = "2025-09-01"
+
+# Check for due reminders every minute.
+[triggers]
+crons = ["* * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "achieved-push"
+database_id = "67687052-06bf-4064-b0fe-ec608ad7254e"
+
+[vars]
+ALLOWED_ORIGINS = "https://maxcodetup.github.io,http://localhost:8000"
+VAPID_PUBLIC_KEY = "BJu4CHfweWRX2SGNBE9HYjCaKP6REia-2uju0rkZLARjFilg5vA8zozxnl5H6VsVkiMCj1VdTWmDbJyQmn2MB7I"
+VAPID_SUBJECT = "https://maxcodetup.github.io/achieved/"
+# VAPID_PRIVATE_JWK is a secret: set with "npx wrangler secret put VAPID_PRIVATE_JWK" (never committed).

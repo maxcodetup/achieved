@@ -2,8 +2,8 @@
 
 A goal is achieved through activities. An activity is achieved through 30 days of deliberate action.
 
-A minimalist, offline-capable Progressive Web App (plain HTML/CSS/JS, no dependencies, no backend).
-All data stays on your device in `localStorage`.
+A minimalist, offline-capable Progressive Web App (plain HTML/CSS/JS, no dependencies).
+All data stays on your device in `localStorage`. The only exception: if you turn on daily reminders, the reminder schedule is sent to the push server (see below).
 
 ## Files
 
@@ -13,7 +13,9 @@ All data stays on your device in `localStorage`.
 | `styles.css` | All styling (light + dark mode) |
 | `app.js` | Data model, persistence, rendering, interactions |
 | `manifest.json` | PWA name, icons, standalone display |
-| `service-worker.js` | Offline caching of the app shell |
+| `service-worker.js` | Offline caching of the app shell, shows reminder notifications |
+| `config.js` | Push server URL and public VAPID key |
+| `worker/` | Cloudflare Worker that sends daily reminders (see below) |
 | `icons/` | App icons (placeholders, replace freely, keep the file names) |
 | `tools/generate-icons.py` | Regenerates the placeholder icons (no libraries needed) |
 
@@ -44,7 +46,7 @@ Safari only enables offline support (service workers) on **HTTPS** sites, so hos
 
 Netlify Drop (https://app.netlify.com/drop) also works: drag this folder onto the page.
 
-Hosting only serves the app files. Your goals and progress never leave your phone.
+Hosting only serves the app files. Your goals and progress stay on your phone; only the reminder schedule goes to the push server, and only if you turn reminders on.
 
 ## Updating the app later
 
@@ -55,5 +57,26 @@ Installed copies pick up the new version the next time they're opened (it applie
 
 - **Data lives only on the device.** Deleting the home-screen app (or clearing Safari website data) erases it. There is no sync or backup by design.
 - On iPhone, the home-screen app has storage separate from Safari tabs. Progress made in a Safari tab won't appear in the installed app.
-- The 30 days are counters, not calendar dates. Day 1 is whenever you start.
+- Activities without a commitment time use plain counters (any day can be marked). Give an activity a time (Edit Activity) and its days map to calendar dates from a chosen Day 1. Each day unlocks at the commitment time, missed days are detected when the app is opened, and past days can only be changed as recorded corrections.
+- The time lock uses the phone's own clock and timezone. It prevents accidental early completion, but it isn't tamper-proof: changing the phone's clock changes what's unlocked.
+- Daily reminders need the free push server in `worker/` (below). iOS only allows notifications for Home Screen apps (iOS 16.4+), after you tap **Turn On**. Reminders arrive within about a minute of the commitment time, and they need the phone to have reached the server since you last changed something. A day you complete while offline may still get its reminder.
 - History (tap the clock icon on the home screen) is an append-only log stored on the device under `achieved:history`. It starts when this feature was first opened. Anything that existed before is shown as an imported baseline with no invented dates. Because days aren't calendar dates, history can't auto-mark days as missed or show an "activity date". Each event shows when it was recorded.
+
+## Daily reminders: push server (`worker/`)
+
+Reminders are sent by a small Cloudflare Worker (free plan) with a D1 database, deployed at `https://achieved-push.achieved-push.workers.dev` (D1 database `achieved-push`). `config.js` points the app at it. Every minute it sends a Web Push for each reminder that is due in your phone's timezone, inside the activity's 30-day cycle and not yet completed that day. It stores only what that needs: activity and goal names, commitment times, Day 1 dates, completed dates, your timezone and the push subscription.
+
+After changing anything in `worker/src`, redeploy with `cd worker && npx wrangler deploy`. Watch it live with `npx wrangler tail achieved-push`. The secret and the database stay as they are.
+
+The first setup, already done (for a fresh Cloudflare account):
+
+```bash
+cd worker && npm install
+npx wrangler login
+npx wrangler d1 create achieved-push      # put the printed database_id into wrangler.toml
+npx wrangler d1 execute achieved-push --remote --file=schema.sql
+node -p 'JSON.stringify(require("./.secrets/vapid.json").privateJwk)' | npx wrangler secret put VAPID_PRIVATE_JWK
+npx wrangler deploy                        # prints https://achieved-push.<you>.workers.dev
+```
+
+Then set `pushServer` in `config.js` to that URL and publish the app. `worker/.secrets/vapid.json` holds the private push key. It is git-ignored: keep a copy somewhere safe, because losing it means every device has to turn reminders on again.

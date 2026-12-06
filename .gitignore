@@ -1,2 +1,6 @@
 .claude/
 .DS_Store
+worker/.secrets/
+worker/node_modules/
+worker/.wrangler/
+worker/.dev.vars
