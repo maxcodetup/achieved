@@ -1251,78 +1251,120 @@
    * in this logic (re-checked against the clock at the moment of the change),
    * not just by how the button looks.
    */
-  function toggleDay(goalId, activityId, index) {
+  function toggleDay(goalId, activityId, index, cell) {
     const activity = findActivity(goalId, activityId);
     if (!activity || index < 0 || index >= DAYS) return;
-    const st = dayStatus(activity, index);
-    const on = activity.days[index];
 
+    // A completed day is permanent: an attempt to undo it is refused, never applied.
+    if (activity.days[index]) { rejectUndo(cell); return; }
+
+    const st = dayStatus(activity, index);
     if (st === 'future') {
       notice(`Day ${index + 1} is ${fmtDayKey(dayDateKey(activity.startDate, index))}. It can't be marked yet.`);
       return;
     }
-    if (st === 'locked' && !on) {
+    if (st === 'locked') {
       notice(`Day ${index + 1} unlocks at ${fmtClock(activity.time)}.`);
       return;
     }
+    let message = 'Have you genuinely completed this activity?\n' +
+      'Once confirmed, this day will be permanently marked as completed. You will not be able to undo this.';
     if (st === 'past') {
-      const date = fmtDayKey(dayDateKey(activity.startDate, index), true);
-      openSheet({
-        title: on ? `Change Day ${index + 1} to missed?` : `Mark Day ${index + 1} as completed?`,
-        message: on
-          ? `${date}. This will be recorded in History as a correction made now.`
-          : `${date} has passed. This will be recorded in History as a late correction made now, not as on time.`,
-        actions: [
-          { label: on ? 'Change to Missed' : 'Mark Completed Late', style: on ? 'destructive' : '',
-            run: () => applyDayChange(goalId, activityId, index, true) },
-          { label: 'Cancel', style: 'cancel' },
-        ],
-      });
-      return;
+      message += `\n${fmtDayKey(dayDateKey(activity.startDate, index), true)} has passed, so History will record this as a late completion.`;
     }
-    applyDayChange(goalId, activityId, index, false);
+    openSheet({
+      variant: 'alert',
+      title: 'Confirm completion?',
+      message,
+      actions: [
+        { label: 'Cancel', style: 'cancel' },
+        { label: 'Confirm', style: 'primary', run: () => completeDay(goalId, activityId, index) },
+      ],
+    });
   }
 
-  function applyDayChange(goalId, activityId, index, isCorrection) {
+  /** Refuse an attempt to undo a completed day: red ring, haptic where possible, then an explanation. */
+  let rejectTimer = null;
+  function rejectUndo(cell) {
+    rejectHaptic(); // first, while still inside the tap (browsers require a user gesture)
+    if (cell) {
+      cell.classList.remove('reject');
+      void cell.offsetWidth; // restart the animation on repeated taps
+      cell.classList.add('reject');
+      cell.addEventListener('animationend', () => cell.classList.remove('reject'), { once: true });
+    }
+    if (rejectTimer) return;
+    rejectTimer = setTimeout(() => {
+      rejectTimer = null;
+      openSheet({
+        variant: 'alert',
+        title: 'Completion locked',
+        message: 'You cannot undo a completed day.\n' +
+          'Achieved is designed to help you follow through on the goals you’ve set. Your completed days remain part of your progress.',
+        actions: [{ label: 'Got it', style: 'primary' }],
+      });
+    }, cell ? 420 : 0);
+  }
+
+  /**
+   * Short rejection haptic. Android/Chrome: Vibration API. iOS has no Vibration
+   * API; on iOS 17.4–26.4 toggling a native switch control gives one light tick
+   * (Apple removed this in iOS 26.5). Anywhere else this silently does nothing,
+   * and the visual rejection carries the message on its own.
+   */
+  function rejectHaptic() {
+    try {
+      if (typeof navigator.vibrate === 'function') { navigator.vibrate([35, 60, 35]); return; }
+      if (!isIOS()) return;
+      const label = document.createElement('label');
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.setAttribute('switch', '');
+      input.tabIndex = -1;
+      label.setAttribute('aria-hidden', 'true');
+      label.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;pointer-events:none;';
+      label.appendChild(input);
+      document.body.appendChild(label);
+      label.click();
+      label.remove();
+    } catch (e) { /* no haptics available */ }
+  }
+
+  /**
+   * Mark a day completed, permanently. The only way a day's state changes.
+   * Re-checks everything at the moment of confirmation: the time lock (the
+   * clock may have moved while the dialog was open) and that the day isn't
+   * already completed, so a double confirm can never record twice.
+   */
+  function completeDay(goalId, activityId, index) {
     const goal = findGoal(goalId);
     const activity = findActivity(goalId, activityId);
-    if (!goal || !activity) return;
+    if (!goal || !activity || activity.days[index]) return;
     const now = new Date();
     const st = dayStatus(activity, index, now);
-    const was = activity.days[index];
-    // Re-check at the moment of change (the clock may have moved since the tap).
-    if (st === 'future' || (st === 'locked' && !was)) return;
-    if (st === 'past' && !isCorrection) return;
+    if (st === 'future' || st === 'locked') return;
 
     const before = countDone(activity);
     const ok = commit(() => {
-      activity.days[index] = !was;
+      activity.days[index] = true;
       if (!activity.completions) activity.completions = {};
       const ref = activityRef(goal, activity);
-      const sched = isScheduled(activity);
       const tz = timeZoneInfo(now);
-      const detail = sched
+      const detail = isScheduled(activity)
         ? { activityDate: dayDateKey(activity.startDate, index), scheduledTime: activity.time }
         : {};
-      if (!was) {
-        activity.completions[index + 1] = Object.assign(
-          { at: now.toISOString(), late: st === 'past', activityDate: detail.activityDate || null,
-            scheduledTime: detail.scheduledTime || null }, tz);
-      } else {
-        delete activity.completions[index + 1];
-      }
+      activity.completions[index + 1] = Object.assign(
+        { at: now.toISOString(), late: st === 'past', activityDate: detail.activityDate || null,
+          scheduledTime: detail.scheduledTime || null }, tz);
       if (st === 'past') {
         logEvent(Object.assign({ category: 'completion', type: 'corrected', day: index + 1,
-          from: was ? 'completed' : 'missed', to: was ? 'missed' : 'completed' }, ref, detail, tz));
+          from: 'missed', to: 'completed' }, ref, detail, tz));
       } else {
         logEvent(Object.assign({ category: 'completion', type: 'day', day: index + 1,
-          from: was ? 'completed' : 'not-completed', to: was ? 'not-completed' : 'completed' }, ref, detail, tz));
+          from: 'not-completed', to: 'completed' }, ref, detail, tz));
       }
-      const after = countDone(activity);
-      if (after === DAYS && before < DAYS) {
+      if (countDone(activity) === DAYS && before < DAYS) {
         logEvent(Object.assign({ category: 'commitment', type: 'cycle-completed', source: 'automatic', day: index + 1 }, ref));
-      } else if (before === DAYS && after < DAYS) {
-        logEvent(Object.assign({ category: 'commitment', type: 'cycle-reopened', source: 'automatic', day: index + 1 }, ref));
       }
     });
     if (!ok) return;
@@ -1700,7 +1742,7 @@
       case 'add-activity': return addActivity(goalId);
       case 'goal-menu': return goalMenu(goalId);
       case 'activity-menu': return activityMenu(goalId, activityId);
-      case 'toggle': return toggleDay(goalId, activityId, Number(el.dataset.day));
+      case 'toggle': return toggleDay(goalId, activityId, Number(el.dataset.day), el);
       case 'complete-today': {
         const a = findActivity(goalId, activityId);
         const i = todayIndex(a);

@@ -419,6 +419,25 @@ input:focus-visible {
   color: transparent;
 }
 
+/* A completed day doesn't respond like a toggle when pressed: it's locked. */
+.day.done:active { transform: none; }
+
+/* Attempted undo: a red ring pulses just outside the unchanged green circle. */
+.day.done.reject::before {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--red);
+  pointer-events: none;
+  animation: reject-ring 480ms cubic-bezier(0.2, 0.7, 0.3, 1) both;
+}
+@keyframes reject-ring {
+  0%   { opacity: 0; transform: scale(0.94); }
+  22%  { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.22); }
+}
+
 .day.done::after {
   content: "";
   position: absolute;
@@ -727,6 +746,7 @@ input:focus-visible {
 
 .sheet-message {
   margin: 0 6px 4px;
+  white-space: pre-line;
   font-size: 14px;
   color: var(--text-2);
   text-align: center;
@@ -909,4 +929,10 @@ input:focus-visible {
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; }
+  .day.done.reject::before { animation-name: reject-ring-still; }
+}
+
+@keyframes reject-ring-still {
+  0%, 60% { opacity: 1; }
+  100%    { opacity: 0; }
 }
