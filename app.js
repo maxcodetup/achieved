@@ -472,6 +472,122 @@
     return { total, completed, missed, upcoming, pct };
   }
 
+  // ------------------------------------------------------------------------
+  // StartNowCard: the animated "Not started yet" card (CSS keyframes + SVG only).
+  // One 7s loop (--sn-cycle): text, a boxer knocks a bag off its chain, "Start now.",
+  // back to text. Static under reduced motion; paused offscreen (watchStartCards).
+  // ------------------------------------------------------------------------
+
+  const START_NOW_TEXT = {
+    title: 'Not started yet',
+    sub: 'Mark today as your beginning.',
+    go: 'Start now.',
+    hint: 'Tap to begin',
+  };
+  let snSeq = 0;
+
+  function startNowCardHtml({ title, sub, go, hint }) {
+    const n = ++snSeq; // unique gradient ids per instance
+    const id = (k) => `sn-${k}-${n}`;
+    const label = `${title}. ${sub}`;
+    return `<div class="sn-card" data-state="idle" role="img" aria-label="${escapeHtml(label)}">
+  <svg viewBox="0 0 400 232" aria-hidden="true" focusable="false">
+    <defs>
+      <radialGradient id="${id('gl')}" cx="38%" cy="58%" r="55%"><stop offset="0" stop-color="#bfe8c2" stop-opacity=".22"/><stop offset="1" stop-color="#bfe8c2" stop-opacity="0"/></radialGradient>
+      <linearGradient id="${id('top')}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f45a42"/><stop offset="1" stop-color="#ef4a8c"/></linearGradient>
+      <linearGradient id="${id('leg')}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#d4f19a"/><stop offset="1" stop-color="#6fc0d3"/></linearGradient>
+      <linearGradient id="${id('bg2')}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8fb3f3"/><stop offset="1" stop-color="#1414a0"/></linearGradient>
+    </defs>
+    <rect class="sn-glow" width="400" height="232" fill="url(#${id('gl')})"/>
+    <g transform="translate(-40 0)">
+      <g class="sn-scene">
+        <ellipse cx="124" cy="212" rx="46" ry="5" fill="#000" opacity=".35"/>
+        <g class="sn-bag">
+          <g fill="none" stroke="#1c2620" stroke-width="2.2">
+            <ellipse cx="272" cy="16" rx="3" ry="5"/><ellipse cx="272" cy="25" rx="5" ry="3"/>
+            <path d="M268 29 L256 40 M276 29 L288 40"/>
+          </g>
+          <circle cx="272" cy="9" r="3.6" fill="#0f1411"/>
+          <rect x="242" y="38" width="60" height="156" rx="30" fill="url(#${id('bg2')})"/>
+          <path d="M242 70 V68 a30 30 0 0 1 60 0 V70 Z" fill="#1c2620"/>
+          <path d="M242 164 h60 v0 a30 30 0 0 1 -60 0 Z" fill="#1c2620"/>
+          <rect x="262" y="68" width="11" height="16" fill="#1c2620"/>
+          <rect x="266" y="148" width="11" height="18" fill="#1c2620"/>
+        </g>
+        <g class="sn-body">
+          <path d="M110 90 L120 108 L140 80" fill="none" stroke="#efb08b" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M104 126 L126 126 L112 200 L90 198 Z" fill="url(#${id('leg')})"/>
+          <path d="M96 186 q4 6 10 4 M100 170 q4 4 8 2" stroke="#1c2620" stroke-width="1.2" fill="none"/>
+          <rect x="90" y="196" width="22" height="6" rx="2" fill="#1c2620"/>
+          <path d="M92 202 h16 q14 0 16 8 h-34 Z" fill="#f2b691"/>
+          <path d="M116 124 L142 124 L158 196 L136 199 Z" fill="#e4f58a"/>
+          <path d="M126 140 L150 150" stroke="#1c2620" stroke-width="1.2"/>
+          <rect x="136" y="195" width="22" height="6" rx="2" fill="#1c2620"/>
+          <path d="M138 201 h16 q14 0 16 8 h-34 Z" fill="#f2b691"/>
+          <path d="M100 120 L146 120 L146 138 L100 136 Z" fill="#e4f58a"/>
+          <path d="M100 84 Q102 76 112 78 L136 78 Q144 80 144 90 L146 124 L100 124 Z" fill="#f2b48f"/>
+          <path d="M106 84 Q120 92 136 82 L142 124 L102 124 Z" fill="url(#${id('top')})"/>
+          <rect x="120" y="68" width="10" height="14" fill="#f2b48f"/>
+          <circle cx="130" cy="60" r="14" fill="#f2b48f"/>
+          <path d="M115 60 Q113 42 131 44 Q143 46 142 54 Q132 51 126 54 L124 66 Q116 68 115 60 Z" fill="#111"/>
+          <path d="M137 59 h4" stroke="#1c2620" stroke-width="1.6" stroke-linecap="round"/>
+          <ellipse cx="148" cy="76" rx="11" ry="10" fill="#3e5ce0"/>
+          <path d="M146 72 q4 2 4 7" stroke="#1c2620" stroke-width="1.2" fill="none"/>
+          <rect class="sn-arm" x="128" y="83" width="96" height="12" rx="6" fill="#efb08b"/>
+          <g class="sn-fist">
+            <rect x="149" y="80" width="6" height="18" rx="2" fill="#8fb0ff"/>
+            <ellipse cx="164" cy="89" rx="12" ry="11" fill="#3e5ce0"/>
+            <path d="M160 84 q6 1 7 9" stroke="#1c2620" stroke-width="1.2" fill="none"/>
+          </g>
+        </g>
+        <g class="sn-burst" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round"><path d="M244 76 l10 -10 M248 89 l16 0 M244 102 l10 10"/></g>
+        <g class="sn-snap" stroke="#bfe8c2" stroke-width="2" stroke-linecap="round"><path d="M272 2 l-6 -6 M272 2 l6 -6 M266 6 l-8 0 M278 6 l8 0"/></g>
+      </g>
+    </g>
+  </svg>
+  <div class="sn-copy"><b>${escapeHtml(title)}</b><span>${escapeHtml(sub)}</span></div>
+  <div class="sn-go" aria-hidden="true"><b>${escapeHtml(go)}</b><span>${escapeHtml(hint)}</span></div>
+</div>`;
+  }
+
+  /** Pause StartNowCard loops while offscreen or the app is hidden (saves battery). */
+  const snVisible = new WeakMap();
+  const snApply = (c) => { c.dataset.paused = String(document.hidden || !snVisible.get(c)); };
+  const snObserver = 'IntersectionObserver' in window
+    ? new IntersectionObserver((es) => es.forEach((e) => { snVisible.set(e.target, e.isIntersecting); snApply(e.target); }), { threshold: 0.1 })
+    : null;
+  function watchStartCards() {
+    if (!snObserver) return;
+    snObserver.disconnect();
+    document.querySelectorAll('.sn-card').forEach((c) => {
+      if (!snVisible.has(c)) snVisible.set(c, true);
+      snApply(c);
+      snObserver.observe(c);
+    });
+  }
+  document.addEventListener('visibilitychange', () => document.querySelectorAll('.sn-card').forEach(snApply));
+
+  /** Tapping the card: the existing "mark today" flow (confirmation sheet, or why today can't be marked). */
+  function startNow(goalId) {
+    const goal = findGoal(goalId);
+    if (!goal || !goal.activities.length) return;
+    const dayFor = (a) => {
+      if (!isScheduled(a)) return a.days.findIndex((d) => !d); // plain counters: the first open day
+      const i = todayIndex(a);
+      return i >= 0 ? i : 0; // before Day 1: toggleDay explains when it starts
+    };
+    if (goal.activities.length === 1) {
+      const a = goal.activities[0];
+      return toggleDay(goalId, a.id, dayFor(a));
+    }
+    openSheet({
+      title: 'Mark today for which activity?',
+      message: goal.name,
+      actions: goal.activities.map((a) => ({ label: a.name, run: () => toggleDay(goalId, a.id, dayFor(a)) }))
+        .concat([{ label: 'Cancel', style: 'cancel' }]),
+    });
+  }
+
   /**
    * "Not started yet" when nothing has been completed or genuinely missed (only
    * upcoming days, including today while it's in progress). Derived from the
@@ -483,10 +599,7 @@
   function secondStatHtml(s) {
     if (notStarted(s)) {
       return `
-          <div class="stat stat-start" data-stat-card="start">
-            <span class="stat-start-title">Not started yet</span>
-            <span class="stat-start-sub">Mark today as your beginning.</span>
-          </div>`;
+          <button type="button" class="sn-tap" data-action="start-now" data-stat-card="start">${startNowCardHtml(START_NOW_TEXT)}</button>`;
     }
     return `
           <div class="stat stat-missed" data-stat-card="missed">
@@ -531,7 +644,10 @@
     // Swap the second card in place when the goal moves between "not started" and "missed".
     const card = goalEl.querySelector('[data-stat-card]');
     if (card && card.dataset.statCard !== (notStarted(s) ? 'start' : 'missed')) {
+      const sn = card.querySelector('.sn-card');
+      if (sn) sn.dataset.state = 'started'; // stop the loop at once
       card.outerHTML = secondStatHtml(s).trim();
+      watchStartCards();
     }
     goalEl.querySelectorAll('[data-stat="completed"]').forEach((el) => { el.textContent = s.completed; });
     goalEl.querySelectorAll('[data-stat="missed"]').forEach((el) => { el.textContent = s.missed; });
@@ -577,6 +693,7 @@
     }
     app.innerHTML = `<div id="reminder-slot">${bannerHtml()}</div><div id="discover-slot">${discoveryBannerHtml()}</div>` +
       state.goals.map(renderGoal).join('');
+    watchStartCards();
   }
 
 
@@ -2110,6 +2227,7 @@
         const i = todayIndex(a);
         return i >= 0 ? toggleDay(goalId, activityId, i) : undefined;
       }
+      case 'start-now': return startNow(goalId);
       case 'enable-reminders': return enableReminders();
       case 'discover-on': return discoveryTurnOn();
       case 'discover-later': return discoveryNotNow();

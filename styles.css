@@ -278,21 +278,104 @@ input:focus-visible {
   color: var(--text-2);
 }
 
-/* "Not started yet": a plain card (same box as Missed) inviting the user to begin. */
-.stat-start { justify-content: flex-end; }
-.stat-start-title {
-  font-size: 17px;
-  line-height: 1.2;
-  font-weight: 600;
-  letter-spacing: -0.01em;
+/* ---------- StartNowCard: animated "Not started yet" card ----------
+   CSS keyframes + SVG only. Fills its grid cell (same box, radius and colours as
+   the Missed card it replaces). One loop of --sn-cycle; all timing is a percentage
+   of it. Only transform and opacity animate. */
+.sn-tap {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 14px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 120ms ease;
+}
+.sn-tap:active { transform: scale(0.98); }
+.sn-tap:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.sn-card {
+  --sn-cycle: 7s;
+  --sn-accent: var(--green);
+  --sn-burst: var(--text);
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 96px;
+  background: var(--cell);
+  border: 1px solid var(--cell-border);
+  border-radius: 14px;
+  overflow: hidden;
+  container-type: inline-size;
+  font-family: inherit;
+  pointer-events: none; /* the button around it takes the tap */
+}
+@media (prefers-color-scheme: dark) {
+  .sn-card { --sn-accent: #bfe8c2; --sn-burst: #fff; }
+}
+.sn-card svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.sn-card .sn-burst { stroke: var(--sn-burst); }
+.sn-copy { position: absolute; left: 7.5cqw; right: 7.5cqw; bottom: 9cqw; }
+.sn-copy b {
+  display: block;
   color: var(--text);
   opacity: 0.8;
+  font-size: max(17px, 7.4cqw);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.15;
 }
-.stat-start-sub {
-  margin-top: 2px;
-  font-size: 12px;
-  color: var(--text);
+.sn-copy span { display: block; color: var(--text); font-size: max(12px, 5.4cqw); line-height: 1.3; margin-top: 1cqw; }
+.sn-go { position: absolute; right: 7cqw; top: 50%; translate: 0 -50%; text-align: right; color: var(--text); opacity: 0; }
+.sn-go b {
+  display: block;
+  width: min-content; /* one word per line ("Start / now."), whatever the text */
+  margin-left: auto;
+  font-size: max(22px, 11cqw);
+  font-weight: 800;
+  line-height: 0.98;
+  letter-spacing: -0.03em;
 }
+.sn-go span { display: block; font-size: max(10px, 3.8cqw); color: var(--sn-accent); margin-top: 2cqw; }
+
+/* Timeline (percent of --sn-cycle):
+   0-28% text · 29-37% text out, boxer in · 40-49% wind-up, jab lands 49.5% ·
+   50-62% bag snaps off and flies out top right · 60-83% "Start now." ·
+   84-96% boxer out, text back, loop restarts. Starts and ends on the text. */
+.sn-card * { animation-duration: var(--sn-cycle); animation-iteration-count: infinite; animation-timing-function: ease-in-out; }
+.sn-copy { animation-name: sn-copy; }
+.sn-glow, .sn-scene { animation-name: sn-scene; opacity: 0; }
+.sn-body { animation-name: sn-lean; transform-box: fill-box; transform-origin: 50% 100%; }
+.sn-arm { animation-name: sn-arm; transform-box: fill-box; transform-origin: 0 50%; transform: scaleX(.28); }
+.sn-fist { animation-name: sn-fist; }
+.sn-bag { animation-name: sn-bag; transform-box: fill-box; transform-origin: 50% 0; }
+.sn-burst, .sn-snap { animation-name: sn-burst; transform-box: fill-box; transform-origin: center; opacity: 0; }
+.sn-go { animation-name: sn-go; }
+@keyframes sn-copy { 0%, 28% { opacity: 1; transform: none } 34%, 90% { opacity: 0; transform: translateY(-6%) } 96%, 100% { opacity: 1; transform: none } }
+@keyframes sn-scene { 0%, 29% { opacity: 0; transform: translateY(8px) } 37%, 84% { opacity: 1; transform: none } 90%, 100% { opacity: 0; transform: translateY(8px) } }
+@keyframes sn-lean { 0%, 42% { transform: none } 46% { transform: translateX(-3px) } 50%, 54% { transform: translateX(5px) } 62%, 100% { transform: none } }
+@keyframes sn-arm { 0%, 40% { transform: scaleX(.28) } 46% { transform: scaleX(.2) } 49.5%, 54% { transform: scaleX(1) } 62%, 100% { transform: scaleX(.28) } }
+@keyframes sn-fist { 0%, 40% { transform: none } 46% { transform: translateX(-8px) } 49.5%, 54% { transform: translateX(68px) } 62%, 100% { transform: none } }
+@keyframes sn-bag { 0%, 49% { transform: none; opacity: 1; animation-timing-function: ease-out } 50.5% { transform: translateX(5px) scaleX(.9); animation-timing-function: cubic-bezier(.3,.6,.4,1) } 62% { transform: translate(260px,-210px) rotate(55deg); opacity: 1 } 62.5%, 90% { transform: translate(260px,-210px) rotate(55deg); opacity: 0 } 91%, 100% { transform: none; opacity: 1 } }
+@keyframes sn-burst { 0%, 49% { opacity: 0; transform: scale(.4) } 51% { opacity: 1; transform: scale(1) } 57%, 100% { opacity: 0; transform: scale(1.3) } }
+@keyframes sn-go { 0%, 60% { opacity: 0; transform: translateX(10%) } 66%, 83% { opacity: 1; transform: none } 88%, 100% { opacity: 0; transform: none } }
+
+/* When it must not animate */
+.sn-card[data-paused="true"] * { animation-play-state: paused; }   /* offscreen / app hidden */
+@media (prefers-reduced-motion: reduce) {
+  .sn-card * { animation: none !important; }
+  .sn-copy { opacity: 1; }
+  .sn-scene, .sn-glow, .sn-go { opacity: 0; }                     /* static: text only */
+}
+.sn-card[data-state="started"] * { animation: none !important; }  /* begun: static, no loop */
+.sn-card[data-state="started"] .sn-scene,
+.sn-card[data-state="started"] .sn-glow,
+.sn-card[data-state="started"] .sn-go { opacity: 0; }
 
 .fulfil { margin-top: 16px; }
 
