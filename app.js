@@ -657,7 +657,7 @@
   function renderTopbar(route) {
     if (route.view === 'home' || route.view === 'focus') {
       topbarInner.innerHTML = `
-        <h1 class="app-title">Achieved</h1>
+        <h1 class="app-title">Achieved<svg class="app-badge" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="12"/><path d="M6.6 12.4l3.6 3.5 7.2-7.6"/></svg></h1>
         <div class="topbar-actions">
           <button class="icon-btn" type="button" data-action="open-history" aria-label="History">${ICON_HISTORY}</button>
           <button class="round-btn" type="button" data-action="new-goal" aria-label="New goal">

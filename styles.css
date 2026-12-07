@@ -125,6 +125,23 @@ input:focus-visible {
   letter-spacing: -0.025em;
 }
 
+/* Green check badge after the wordmark: as tall as the capitals, centred on the letters. */
+.app-title .app-badge {
+  display: inline-block;
+  width: 0.7em;
+  height: 0.7em;
+  margin-left: 0.14em;
+  vertical-align: 0;
+}
+.app-badge circle { fill: var(--green); }
+.app-badge path {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 2.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .round-btn {
   width: 36px;
   height: 36px;
