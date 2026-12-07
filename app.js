@@ -527,7 +527,8 @@
         </div>`;
       return;
     }
-    app.innerHTML = `<div id="reminder-slot">${bannerHtml()}</div>` + state.goals.map(renderGoal).join('');
+    app.innerHTML = `<div id="reminder-slot">${bannerHtml()}</div><div id="discover-slot">${discoveryBannerHtml()}</div>` +
+      state.goals.map(renderGoal).join('');
   }
 
 
@@ -549,6 +550,9 @@
       try { return decodeURIComponent(p); } catch (_) { return p; }
     });
     if (parts[0] === 'a' && parts[1] && parts[2]) return { view: 'focus', goalId: parts[1], activityId: parts[2] };
+    if (parts[0] === 'discover' && parts[1]) {
+      return { view: 'discover', id: parts[1], time: /^\d{4}$/.test(parts[2] || '') ? parts[2] : null, count: Number(parts[3]) || 0 };
+    }
     if (parts[0] !== 'history') return { view: 'home' };
     if (!parts[1]) return { view: 'goals' };
     if (!parts[2] || !CATEGORY_KEYS.includes(parts[2])) return { view: 'goal', goalId: parts[1] };
@@ -858,6 +862,7 @@
     document.body.classList.toggle('in-history', route.view !== 'home' && route.view !== 'focus');
     if (route.view === 'focus') return focusActivity(route.goalId, route.activityId);
     if (route.view === 'home') return renderHome();
+    if (route.view === 'discover') return renderDiscovery(route);
     app.innerHTML = `<div class="history">${
       route.view === 'goals' ? renderHistoryGoals()
         : route.view === 'goal' ? renderHistoryGoal(route)
@@ -978,7 +983,7 @@
   // Actions
   // ------------------------------------------------------------------------
 
-  function newGoal() {
+  function newGoal(opts = {}) {
     openSheet({
       variant: 'alert',
       title: 'New Goal',
@@ -993,6 +998,7 @@
               state.goals.push(goal);
               logEvent(Object.assign({ category: 'goal', type: 'created' }, goalRef(goal)));
             })) {
+              if (opts.onCreated) return opts.onCreated(goal);
               render();
               const el = app.querySelector(`[data-goal-id="${CSS.escape(goal.id)}"]`);
               if (el) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -1054,14 +1060,14 @@
     };
   }
 
-  function addActivity(goalId) {
+  function addActivity(goalId, opts = {}) {
     const goal = findGoal(goalId);
     if (!goal) return;
     openSheet({
       variant: 'alert',
       title: 'New Activity',
       message: goal.name,
-      input: { placeholder: 'e.g. Walk for 30 minutes' },
+      input: { placeholder: 'e.g. Walk for 30 minutes', value: opts.name || '' },
       body: scheduleFields(null),
       onMount: mountScheduleFields,
       actions: [
@@ -1083,6 +1089,7 @@
                   startDate: activity.startDate }, ref, timeZoneInfo()));
               }
             })) {
+              if (opts.onAdded) return opts.onAdded(goal, activity);
               render();
               const el = app.querySelector(`[data-activity-id="${CSS.escape(activity.id)}"]`);
               if (el) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -1521,6 +1528,11 @@
         return box('muted', 'Notifications are blocked',
           'Reminders need notifications. Allow them in Settings → Notifications → Achieved.');
       case 'off':
+        if (Notification.permission === 'granted') {
+          return box('', 'Daily reminders aren’t connected',
+            'Notifications are allowed. Connect this device to receive a reminder at each commitment time.',
+            '<button type="button" class="reminder-btn" data-action="enable-reminders">Connect</button>');
+        }
         return box('', 'Daily reminders are off',
           'Notifications are needed to remind you at each commitment time.',
           '<button type="button" class="reminder-btn" data-action="enable-reminders">Turn On</button>');
@@ -1536,6 +1548,8 @@
   function renderBanner() {
     const slot = document.getElementById('reminder-slot');
     if (slot) slot.innerHTML = bannerHtml();
+    const dslot = document.getElementById('discover-slot');
+    if (dslot) dslot.innerHTML = discoveryBannerHtml();
   }
 
   function b64urlToBytes(str) {
@@ -1574,6 +1588,7 @@
     if (reminderState() !== 'on') return;
     if (syncing) { scheduleSync(2000); return; }
     syncing = true;
+    await loadLibrary();
     const reminders = reminderList();
     try {
       const reg = await navigator.serviceWorker.ready;
@@ -1588,7 +1603,7 @@
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ deviceId: push.deviceId, deviceSecret: push.deviceSecret, subscription: sub.toJSON(),
-          timeZone: timeZoneInfo().timeZone, reminders }),
+          timeZone: timeZoneInfo().timeZone, reminders, discoveries: discoveryPrefs() }),
       });
       if (!res.ok) throw new Error('Server responded ' + res.status);
       push.lastSyncOk = true;
@@ -1677,7 +1692,10 @@
   /** Called from the "Turn On" button (a user gesture, as iOS requires). */
   function enableReminders() {
     if (!pushSupported()) { renderBanner(); return; }
-    Notification.requestPermission().then(async (permission) => {
+    if (Notification.permission === 'denied') { render(); return; } // the browser decided: never re-ask
+    // Already granted (for example by Daily Reminders): reuse it, no prompt.
+    const asked = Notification.permission === 'granted' ? Promise.resolve('granted') : Notification.requestPermission();
+    asked.then(async (permission) => {
       recordPermission(permission);
       if (permission !== 'granted') { render(); return; }
       try {
@@ -1725,6 +1743,302 @@
   }
 
   // ------------------------------------------------------------------------
+  // Daily Discoveries (beta)
+  // Up to three tiny activity ideas a day, sent by the push server at random
+  // times in the morning, afternoon and evening. The library and rules are in
+  // discoveries.json. Tapping a notification opens #/discover/<id>/<HHMM>/<count>;
+  // nothing is added or completed until the user chooses to.
+  // Stored locally under achieved:discover (separate from goals and history).
+  // ------------------------------------------------------------------------
+
+  const DISCOVER_KEY = 'achieved:discover';
+  const ICON_SPARK =
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6"/></svg>';
+  let discover = loadDiscover();
+  let library = null;
+  let libraryLoading = null;
+
+  // enabled: true or false once the person chooses; absent until then, which means
+  // "on whenever notifications are on for Achieved". Discoveries use the same browser
+  // permission and push subscription as Daily Reminders: there is no second permission.
+  // hidden: the dashboard banner the person closed (it returns only if the state changes).
+  function loadDiscover() {
+    const base = { added: {}, dismissed: {} };
+    try {
+      const d = JSON.parse(localStorage.getItem(DISCOVER_KEY) || 'null');
+      if (d && typeof d === 'object') {
+        // early beta format: { enabled: false, prompt: 'new' | 'dismissed' | 'accepted' }
+        if (d.prompt === 'new' && d.enabled === false) delete d.enabled;
+        if (d.prompt === 'dismissed' && !d.hidden) d.hidden = 'ask';
+        delete d.prompt;
+        return Object.assign(base, d);
+      }
+    } catch (_) { /* ignore */ }
+    return base;
+  }
+  function saveDiscover() {
+    try { localStorage.setItem(DISCOVER_KEY, JSON.stringify(discover)); } catch (_) { /* ignore */ }
+  }
+  function loadLibrary() {
+    if (!libraryLoading) {
+      libraryLoading = fetch('discoveries.json')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((lib) => { library = lib && Array.isArray(lib.activities) ? lib : null; if (!library) libraryLoading = null; return library; })
+        .catch(() => { libraryLoading = null; return null; });
+    }
+    return libraryLoading;
+  }
+  const findDiscovery = (id) => (library ? library.activities.find((a) => a.id === id) : null);
+  const trackerName = (d) => d.instruction.replace(/\.$/, '');
+  const sameName = (a, b) => a.trim().replace(/\.$/, '').toLowerCase() === b.trim().replace(/\.$/, '').toLowerCase();
+
+  /** Where a discovery already is in the tracker: the activity it was added as, or one with the same name. */
+  function trackedAs(d) {
+    const rec = discover.added[d.id];
+    if (rec) {
+      const activity = findActivity(rec.goalId, rec.activityId);
+      if (activity) return { goal: findGoal(rec.goalId), activity };
+    }
+    for (const goal of state.goals) {
+      for (const activity of goal.activities) {
+        if (sameName(activity.name, d.name) || sameName(activity.name, d.instruction)) return { goal, activity };
+      }
+    }
+    return null;
+  }
+
+  /** What the push server needs: on/off, which ideas are in the tracker, which were dismissed. */
+  function discoveryPrefs() {
+    const added = library ? library.activities.filter((d) => trackedAs(d)).map((d) => d.id)
+      : Object.keys(discover.added);
+    return { enabled: discover.enabled !== false, added, dismissed: discover.dismissed };
+  }
+
+  /**
+   * Where Daily Discoveries stand, from the one Achieved notification setup
+   * (reminderState) plus the person's own on/off preference:
+   * unavailable | off (their choice) | install | denied | connect (permission granted,
+   * this device not connected for push) | ask (permission not asked yet) | on
+   */
+  function discoveryStatus() {
+    const st = reminderState();
+    if (st === 'unconfigured' || st === 'unsupported') return 'unavailable';
+    if (discover.enabled === false) return 'off';
+    if (st === 'needs-install') return 'install';
+    if (st === 'denied') return 'denied';
+    if (st === 'off') return Notification.permission === 'granted' ? 'connect' : 'ask';
+    return 'on';
+  }
+
+  /** The dashboard banner for the current state, or null. key identifies it for "Not now". */
+  function discoveryBanner() {
+    const status = discoveryStatus();
+    // When the reminders banner is showing, it already covers notification setup
+    // (install, blocked, Turn On): never a second banner about the same permission.
+    const remindersBanner = hasActiveSchedule();
+    const btn = (action, label, quiet) =>
+      `<button type="button" class="reminder-btn${quiet ? ' quiet' : ''}" data-action="${action}">${label}</button>`;
+    let b = null;
+    switch (status) {
+      case 'install':
+        if (!remindersBanner) b = { key: 'install', tone: 'muted',
+          text: 'Add Achieved to your Home Screen (Share → Add to Home Screen) to receive up to three tiny activity ideas a day.' };
+        break;
+      case 'denied':
+        // Only for someone who turned Discoveries on: they expect them and they can't arrive.
+        if (!remindersBanner && discover.enabled === true) b = { key: 'denied', tone: 'muted',
+          text: 'Notifications for Achieved are blocked, so discoveries can’t arrive. To receive them, allow notifications for Achieved in your browser or phone Settings.' };
+        break;
+      case 'connect':
+        if (!remindersBanner) b = { key: 'connect', tone: '',
+          text: 'Notifications are allowed, but this device isn’t connected to Achieved notifications yet.',
+          action: btn('discover-on', 'Connect') };
+        break;
+      case 'ask':
+        if (!remindersBanner) b = { key: 'ask', tone: '',
+          text: 'Up to three tiny activity ideas a day, like a glass of water or a short stretch. Try one, and add it if you like it.',
+          action: btn('discover-on', 'Turn On') };
+        break;
+      case 'on':
+        if (discover.enabled === undefined) {
+          b = { key: 'intro', tone: '', ok: true,
+            text: 'Now on, with your existing Achieved notifications: up to three tiny activity ideas a day. Try one, and add it if you like it.',
+            action: btn('discover-off', 'Turn off', true) };
+        } else if (push.lastSyncOk === false && !remindersBanner) {
+          b = { key: 'sync', tone: 'muted',
+            text: 'Couldn’t reach the Achieved notification server. It will retry when you’re online.' };
+        }
+        break;
+      default: // unavailable, or turned off by the person
+        break;
+    }
+    if (!b || discover.hidden === b.key) return null;
+    return b;
+  }
+
+  function discoveryBannerHtml() {
+    const b = discoveryBanner();
+    if (!b) return '';
+    const close = b.ok
+      ? '<button type="button" class="reminder-btn" data-action="discover-ack">OK</button>'
+      : '<button type="button" class="reminder-btn quiet" data-action="discover-later">Not now</button>';
+    return `
+      <div class="reminder-banner discover-banner ${b.tone}" role="status" data-state="${b.key}">
+        <span class="reminder-icon">${ICON_SPARK}</span>
+        <span class="reminder-text"><strong>Daily Discoveries</strong><span>${b.text}</span></span>
+        <span class="banner-actions">${b.action || ''}${close}</span>
+      </div>`;
+  }
+
+  /** Turn on: a preference only, unless notifications aren't set up yet, then the existing Achieved flow. */
+  function discoveryTurnOn() {
+    discover.enabled = true;
+    delete discover.hidden;
+    saveDiscover();
+    if (reminderState() === 'on') {
+      scheduleSync(0);
+      render();
+      notice('Daily Discoveries are on. Up to three a day.');
+      return;
+    }
+    if (reminderState() === 'denied') { render(); return; } // never re-ask: the banner explains Settings
+    enableReminders(); // the same flow Daily Reminders use (asks the browser only if it hasn't been asked)
+  }
+  function discoveryNotNow() {
+    const b = discoveryBanner();
+    if (b) discover.hidden = b.key;
+    saveDiscover();
+    renderBanner();
+  }
+  function discoveryAck() {
+    discover.enabled = true;
+    discover.hidden = 'intro';
+    saveDiscover();
+    renderBanner();
+  }
+  function discoveryTurnOff() {
+    discover.enabled = false;
+    saveDiscover();
+    scheduleSync(0);
+    render();
+    notice('Daily Discoveries are off.');
+  }
+
+  function windowsLabel(d) {
+    const names = d.windows.map((w) => w[0].toUpperCase() + w.slice(1));
+    return names.length > 1 ? names.slice(0, -1).join(', ') + ' or ' + names[names.length - 1].toLowerCase() : names[0];
+  }
+  function proofText(d, count) {
+    const sp = library.socialProof;
+    if (count >= sp.minCount) return sp.countTemplate.replace('{count}', String(count));
+    let h = 0;
+    for (const ch of d.id + todayKey()) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    return sp.neutral[h % sp.neutral.length];
+  }
+
+  function renderDiscovery(route) {
+    if (!library) {
+      app.innerHTML = '<div class="history"><p class="history-empty">Loading…</p></div>';
+      loadLibrary().then((lib) => {
+        if (getRoute().view !== 'discover') return;
+        if (lib) render();
+        else app.innerHTML = '<div class="history"><p class="history-empty">This discovery can’t be shown while offline.</p></div>';
+      });
+      return;
+    }
+    const d = findDiscovery(route.id);
+    if (!d) {
+      app.innerHTML = '<div class="history"><h2 class="page-title">Not found</h2><p class="history-empty">This discovery isn’t available any more.</p></div>';
+      return;
+    }
+    const time = route.time ? fmtClock(route.time.slice(0, 2) + ':' + route.time.slice(2)) : windowsLabel(d);
+    const tracked = trackedAs(d);
+    let actions;
+    if (tracked) {
+      actions = `<p class="discover-status">Already in your activities${tracked.goal ? ' · ' + escapeHtml(tracked.goal.name) : ''}</p>
+        <button type="button" class="primary-btn discover-main" data-action="discover-show">Show in My Activities</button>`;
+    } else {
+      actions = `<button type="button" class="primary-btn discover-main" data-action="discover-add">Add to My Activities</button>` +
+        (discover.dismissed[d.id]
+          ? '<p class="discover-status">You marked this as not interested. You’ll see it less often.</p>'
+          : '<button type="button" class="text-btn" data-action="discover-dismiss">Not interested</button>');
+    }
+    app.innerHTML = `
+      <div class="history discover">
+        <p class="discover-kicker">${ICON_SPARK}<span>Daily Discovery</span></p>
+        <h2 class="page-title">${escapeHtml(d.name)}</h2>
+        <p class="discover-instruction">${escapeHtml(d.instruction)}</p>
+        <div class="list discover-facts">
+          <div class="discover-fact"><span>${route.time ? 'Suggested at' : 'Suggested for'}</span><strong>${escapeHtml(time)}</strong></div>
+          <div class="discover-fact"><span>${escapeHtml(proofText(d, route.count))}</span></div>
+        </div>
+        <div class="discover-actions">${actions}</div>
+        <p class="discover-foot">${discoveryFoot()}</p>
+      </div>`;
+  }
+
+  function discoveryFoot() {
+    const link = (action, label) => `<button type="button" class="link-btn" data-action="${action}">${label}</button>`;
+    switch (discoveryStatus()) {
+      case 'on': return 'Daily Discoveries are on. ' + link('discover-off', 'Turn off');
+      case 'denied': return 'Notifications for Achieved are blocked in Settings, so Daily Discoveries can’t arrive.';
+      case 'install': return 'Add Achieved to your Home Screen to receive Daily Discoveries.';
+      case 'unavailable': return 'Daily Discoveries aren’t available in this browser.';
+      case 'connect': return 'This device isn’t connected to Achieved notifications. ' + link('discover-on', 'Connect');
+      default: return 'Daily Discoveries are off. ' + link('discover-on', 'Turn on');
+    }
+  }
+
+  function discoveryAdd() {
+    const d = findDiscovery(getRoute().id);
+    if (!d) return;
+    if (trackedAs(d)) { render(); return; } // never a duplicate
+    const onAdded = (goal, activity) => {
+      discover.added[d.id] = { goalId: goal.id, activityId: activity.id, at: new Date().toISOString() };
+      delete discover.dismissed[d.id];
+      saveDiscover();
+      scheduleSync(300);
+      render();
+      openSheet({
+        variant: 'alert',
+        title: 'Added to My Activities',
+        message: `“${activity.name}” is now part of ${goal.name}.`,
+        actions: [
+          { label: 'View', style: 'primary', run: () => { location.hash = '#/a/' + encodeURIComponent(goal.id) + '/' + encodeURIComponent(activity.id); } },
+          { label: 'Done', style: 'cancel' },
+        ],
+      });
+    };
+    const addTo = (goalId) => addActivity(goalId, { name: trackerName(d), onAdded });
+    const viaNewGoal = () => newGoal({ onCreated: (goal) => addTo(goal.id) });
+    if (state.goals.length === 0) { viaNewGoal(); return; }
+    openSheet({
+      title: 'Add to which goal?',
+      message: d.name,
+      actions: state.goals.map((g) => ({ label: g.name, run: () => addTo(g.id) }))
+        .concat([{ label: 'New Goal…', run: viaNewGoal }, { label: 'Cancel', style: 'cancel' }]),
+    });
+  }
+
+  function discoveryDismiss() {
+    const d = findDiscovery(getRoute().id);
+    if (!d) return;
+    discover.dismissed[d.id] = new Date().toISOString();
+    saveDiscover();
+    scheduleSync(300);
+    location.hash = '#/';
+    notice('Got it. You’ll see this one less often.');
+  }
+
+  function discoveryShow() {
+    const d = findDiscovery(getRoute().id);
+    const t = d && trackedAs(d);
+    location.hash = t ? '#/a/' + encodeURIComponent(t.goal.id) + '/' + encodeURIComponent(t.activity.id) : '#/';
+  }
+
+  loadLibrary();
+
+  // ------------------------------------------------------------------------
   // Event delegation
   // ------------------------------------------------------------------------
 
@@ -1749,6 +2063,13 @@
         return i >= 0 ? toggleDay(goalId, activityId, i) : undefined;
       }
       case 'enable-reminders': return enableReminders();
+      case 'discover-on': return discoveryTurnOn();
+      case 'discover-later': return discoveryNotNow();
+      case 'discover-ack': return discoveryAck();
+      case 'discover-off': return discoveryTurnOff();
+      case 'discover-add': return discoveryAdd();
+      case 'discover-dismiss': return discoveryDismiss();
+      case 'discover-show': return discoveryShow();
       case 'open-history': return navigate(hrefGoals());
       case 'nav': return navigate(el.dataset.href);
       case 'back': return goBack();

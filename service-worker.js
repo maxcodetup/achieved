@@ -14,7 +14,7 @@
  * Your data is NOT stored here. It lives in localStorage, which updates and
  * cache clean-up never touch.
  */
-const BUILD = '20261206-153749';
+const BUILD = '20261207-190914';
 const CACHE_PREFIX = 'achieved-';
 const CACHE_VERSION = CACHE_PREFIX + BUILD;
 const NETWORK_TIMEOUT_MS = 4000;
@@ -25,6 +25,7 @@ const APP_SHELL = [
   './styles.css',
   './app.js',
   './config.js',
+  './discoveries.json',
   './manifest.json',
   './icons/apple-touch-icon.png',
   './icons/favicon-32.png',

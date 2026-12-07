@@ -15,6 +15,7 @@ All data stays on your device in `localStorage`. The only exception: if you turn
 | `manifest.json` | PWA name, icons, standalone display |
 | `service-worker.js` | Offline caching of the app shell, shows reminder notifications |
 | `config.js` | Push server URL and public VAPID key |
+| `discoveries.json` | Daily Discoveries: the activity library and its rules (shared by app and worker) |
 | `worker/` | Cloudflare Worker that sends daily reminders (see below) |
 | `icons/` | App icons (placeholders, replace freely, keep the file names) |
 | `tools/generate-icons.py` | Regenerates the placeholder icons (no libraries needed) |
@@ -95,3 +96,15 @@ npx wrangler deploy                        # prints https://achieved-push.<you>.
 ```
 
 Then set `pushServer` in `config.js` to that URL and publish the app. `worker/.secrets/vapid.json` holds the private push key. It is git-ignored: keep a copy somewhere safe, because losing it means every device has to turn reminders on again.
+
+## Daily Discoveries (beta)
+
+Up to three tiny activity ideas a day ("Drink one full glass of water", "Roll your shoulders backwards 10 times"), sent as push notifications by the same worker. Discoveries use the same browser notification permission and push subscription as Daily Reminders; there is no separate permission. If notifications are already on for Achieved, Discoveries turn on automatically (a one-time banner says so, with Turn off). Otherwise the banner's **Turn On** runs the existing reminders flow, which asks the browser only if it hasn't been asked; after a denial it never asks again. On/off for Discoveries is an internal preference (`achieved:discover`), not a permission.
+
+- **Library and rules** are in `discoveries.json`: windows (morning 08:00–11:00, afternoon 12:00–16:00, evening 17:00–20:00), quiet hours 21:00–08:00, max 3 per rolling 24 hours, at least 3 hours apart, 7-day repeat avoidance, 30-day pause after "Not interested" (then shown at a quarter of the usual rate). Edit it to add or change activities; keep ids stable. Changing it needs both a worker deploy (the worker bundles it) and an app publish.
+- **Scheduling** (`worker/src/discoveries.js`): for each device and local date, one random minute per window, seeded from the device id and date, so every cron run agrees on the plan without storing it. Times are in the phone's current timezone (sent with every sync). What was actually sent (or skipped) is stored per window in `discovery_sent`, which enforces one per window and the 24-hour, gap and repeat rules, even across a timezone change. A window is skipped when nothing is eligible. If the cron misses a minute it catches up for 10 minutes, never later.
+- **Social proof** is real or absent: the worker counts devices that added the activity, and shows "N Achieved users have added this activity." only when N ≥ 5; otherwise neutral copy.
+- **Tapping** a notification opens `#/discover/<id>/<time>/<count>`. Opening it changes nothing. "Add to My Activities" uses the normal New Activity sheet (the person picks the goal and can edit the name and time); "Not interested" only records the dismissal. The app stores this in `achieved:discover` and syncs just the ids to the worker.
+- **Delivery** while the app is closed works the same way as reminders (Web Push from the worker). On iPhone it needs iOS 16.4+ and Achieved added to the Home Screen.
+- **Deploying**: `npx wrangler d1 execute achieved-push --remote --file=schema.sql` (adds two tables, touches nothing else), then `npx wrangler deploy`, then publish the app.
+

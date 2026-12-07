@@ -7,6 +7,7 @@
  * and not already sent. Nothing else is stored.
  */
 import { sendPush } from './webpush.js';
+import { LIBRARY, planDay, pickActivity, socialProof, buildPayload, cleanPrefs } from './discoveries.js';
 
 const DAYS = 30;
 const CATCH_UP_MINUTES = 10;   // cron runs can be late; still send within this window
@@ -132,8 +133,16 @@ async function handleSync(body, env, cors) {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
       .bind(body.deviceId, r.activityId, r.goalId, r.goalName, r.activityName, r.time, r.startDate, JSON.stringify(r.completedDates))),
   ];
+  // Daily Discoveries preferences (optional: older app versions don't send them).
+  const prefs = cleanPrefs(body.discoveries);
+  if (prefs) {
+    stmts.push(env.DB.prepare(`INSERT INTO discovery_prefs (device_id, enabled, added, dismissed, updated_at)
+                               VALUES (?1, ?2, ?3, ?4, ?5)
+                               ON CONFLICT(device_id) DO UPDATE SET enabled = ?2, added = ?3, dismissed = ?4, updated_at = ?5`)
+      .bind(body.deviceId, prefs.enabled ? 1 : 0, JSON.stringify(prefs.added), JSON.stringify(prefs.dismissed), now));
+  }
   await env.DB.batch(stmts);
-  return json({ ok: true, scheduled: reminders.length, syncedAt: now }, 200, cors);
+  return json({ ok: true, scheduled: reminders.length, discoveries: prefs ? prefs.enabled : undefined, syncedAt: now }, 200, cors);
 }
 
 async function handleUnregister(body, env, cors) {
@@ -147,6 +156,8 @@ async function deleteDevice(env, deviceId) {
   await env.DB.batch([
     env.DB.prepare('DELETE FROM reminders WHERE device_id = ?').bind(deviceId),
     env.DB.prepare('DELETE FROM sent WHERE device_id = ?').bind(deviceId),
+    env.DB.prepare('DELETE FROM discovery_prefs WHERE device_id = ?').bind(deviceId),
+    env.DB.prepare('DELETE FROM discovery_sent WHERE device_id = ?').bind(deviceId),
     env.DB.prepare('DELETE FROM devices WHERE id = ?').bind(deviceId),
   ]);
 }
@@ -215,6 +226,76 @@ export async function runDue(env, instant = new Date()) {
   return report;
 }
 
+// ---------------------------------------------------------------- Daily Discoveries
+
+export async function runDiscoveries(env, instant = new Date()) {
+  const report = { checked: 0, sent: 0, skipped: 0, failed: 0, removed: 0 };
+  if (!env.VAPID_PRIVATE_JWK || !env.VAPID_PUBLIC_KEY || !env.VAPID_SUBJECT) return { error: 'vapid-config-missing' };
+  const vapid = { publicKey: env.VAPID_PUBLIC_KEY, privateJwk: env.VAPID_PRIVATE_JWK, subject: env.VAPID_SUBJECT };
+  const { results } = await env.DB.prepare(
+    `SELECT p.device_id, p.added, p.dismissed, d.subscription, d.time_zone
+       FROM discovery_prefs p JOIN devices d ON d.id = p.device_id WHERE p.enabled = 1`).all();
+  const catchUp = LIBRARY.rules.catchUpMinutes;
+  const nowMs = instant.getTime();
+
+  for (const r of results) {
+    report.checked++;
+    const local = localNow(instant, r.time_zone);
+    const plan = await planDay(r.device_id, local.date);
+    const due = plan.find((p) => local.minutes >= p.minute && local.minutes < p.minute + catchUp);
+    if (!due) continue;
+
+    // What was already sent: today, and within the repeat/rolling windows.
+    const since = new Date(nowMs - LIBRARY.rules.noRepeatDays * 86400000).toISOString();
+    const { results: sent } = await env.DB.prepare(
+      'SELECT date, slot, activity_id, sent_at FROM discovery_sent WHERE device_id = ? AND sent_at >= ?')
+      .bind(r.device_id, since).all();
+    if (sent.some((s) => s.date === local.date && s.slot === due.slot)) continue; // this window is done
+    const delivered = sent.filter((s) => s.activity_id);
+    const last24 = delivered.filter((s) => nowMs - Date.parse(s.sent_at) < 86400000);
+    const lastAt = delivered.reduce((m, s) => Math.max(m, Date.parse(s.sent_at)), 0);
+    const tooMany = last24.length >= LIBRARY.rules.maxPer24h;
+    const tooSoon = lastAt && nowMs - lastAt < LIBRARY.rules.minGapMinutes * 60000;
+
+    let activity = null;
+    if (!tooMany && !tooSoon) {
+      activity = await pickActivity({
+        deviceId: r.device_id, date: local.date, slot: due.slot, now: nowMs,
+        added: new Set(JSON.parse(r.added || '[]')),
+        dismissed: JSON.parse(r.dismissed || '{}'),
+        sentToday: new Set(delivered.filter((s) => s.date === local.date).map((s) => s.activity_id)),
+        sentRecent: new Set(delivered.map((s) => s.activity_id)),
+      });
+    }
+    // Claim the window atomically (a skipped window is recorded too, so it isn't retried every minute).
+    const claim = await env.DB.prepare(
+      'INSERT OR IGNORE INTO discovery_sent (device_id, date, slot, activity_id, sent_at) VALUES (?, ?, ?, ?, ?)')
+      .bind(r.device_id, local.date, due.slot, activity ? activity.id : null, instant.toISOString()).run();
+    if (!claim.meta || claim.meta.changes !== 1) continue;
+    if (!activity) { report.skipped++; continue; }
+
+    const countRow = await env.DB.prepare(
+      'SELECT count(*) AS n FROM discovery_prefs p, json_each(p.added) j WHERE j.value = ?').bind(activity.id).first();
+    const proof = socialProof(activity.id, countRow ? countRow.n : 0, local.date);
+    const payload = buildPayload(activity, { date: local.date, slot: due.slot, instant, timeZone: r.time_zone, proof });
+    try {
+      const res = await sendPush(JSON.parse(r.subscription), payload, vapid);
+      if (res.status === 404 || res.status === 410) { await deleteDevice(env, r.device_id); report.removed++; }
+      else if (res.status >= 200 && res.status < 300) report.sent++;
+      else throw new Error(`push service ${res.status} ${res.text}`);
+    } catch (err) {
+      // Release the claim so the next run (still inside the catch-up window) retries.
+      await env.DB.prepare('DELETE FROM discovery_sent WHERE device_id = ? AND date = ? AND slot = ?')
+        .bind(r.device_id, local.date, due.slot).run();
+      report.failed++;
+      console.error('discovery push failed', activity.id, String(err));
+    }
+  }
+  const cutoff = new Date(nowMs - 40 * 86400000).toISOString();
+  await env.DB.prepare('DELETE FROM discovery_sent WHERE sent_at < ?').bind(cutoff).run();
+  return report;
+}
+
 // ---------------------------------------------------------------- entry
 
 export default {
@@ -223,7 +304,8 @@ export default {
     if (url.pathname === '/health') return json({ ok: true });
     // Local testing only: DEV_TEST_HOOKS is set in .dev.vars, never in production.
     if (env.DEV_TEST_HOOKS === '1' && url.pathname === '/__run-due') {
-      return json(await runDue(env, new Date(url.searchParams.get('time'))));
+      const t = new Date(url.searchParams.get('time'));
+      return json({ reminders: await runDue(env, t), discoveries: await runDiscoveries(env, t) });
     }
     const cors = corsHeaders(req, env);
     if (req.method === 'OPTIONS') return new Response(null, { status: cors ? 204 : 403, headers: cors || {} });
@@ -250,6 +332,9 @@ export default {
   },
 
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(runDue(env, new Date(event.scheduledTime)).then((r) => console.log('cron', JSON.stringify(r))));
+    const t = new Date(event.scheduledTime);
+    ctx.waitUntil(runDue(env, t).then((r) => console.log('cron', JSON.stringify(r))));
+    ctx.waitUntil(runDiscoveries(env, t).then((r) => console.log('discoveries', JSON.stringify(r)))
+      .catch((err) => console.error('discoveries failed', String(err))));
   },
 };

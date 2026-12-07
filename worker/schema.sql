@@ -24,3 +24,20 @@ CREATE TABLE IF NOT EXISTS sent (
   sent_at     TEXT NOT NULL,
   PRIMARY KEY (device_id, activity_id, date)
 );
+
+-- Daily Discoveries (added in Beta 2; additive, safe to run on an existing database)
+CREATE TABLE IF NOT EXISTS discovery_prefs (
+  device_id   TEXT PRIMARY KEY,
+  enabled     INTEGER NOT NULL,         -- 1 = the user turned Daily Discoveries on
+  added       TEXT NOT NULL DEFAULT '[]', -- JSON array of library ids in the user's tracker
+  dismissed   TEXT NOT NULL DEFAULT '{}', -- JSON object: library id -> when "Not interested" was tapped
+  updated_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS discovery_sent (
+  device_id   TEXT NOT NULL,
+  date        TEXT NOT NULL,            -- local date of the window
+  slot        TEXT NOT NULL,            -- morning | afternoon | evening
+  activity_id TEXT,                     -- NULL when the window was skipped
+  sent_at     TEXT NOT NULL,
+  PRIMARY KEY (device_id, date, slot)
+);

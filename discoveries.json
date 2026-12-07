@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "about": "Daily Discoveries library and rules. Shared by the app and the push server (worker/). Add, edit or remove activities here; ids must stay stable once published.",
+  "windows": {
+    "morning":   { "start": "08:00", "end": "11:00" },
+    "afternoon": { "start": "12:00", "end": "16:00" },
+    "evening":   { "start": "17:00", "end": "20:00" }
+  },
+  "quietHours": { "start": "21:00", "end": "08:00" },
+  "rules": {
+    "maxPer24h": 3,
+    "minGapMinutes": 180,
+    "noRepeatDays": 7,
+    "dismissCooldownDays": 30,
+    "dismissedWeight": 0.25,
+    "catchUpMinutes": 10
+  },
+  "socialProof": {
+    "minCount": 5,
+    "countTemplate": "{count} Achieved users have added this activity.",
+    "neutral": [
+      "A small action worth trying.",
+      "Make a little time for yourself.",
+      "One small step, one day at a time."
+    ]
+  },
+  "activities": [
+    { "id": "deep-breathing", "name": "Deep breathing", "instruction": "Close your eyes and take 20 slow breaths through your nose.", "nudge": "Take a short breathing break.", "windows": ["morning", "afternoon", "evening"] },
+    { "id": "drink-water", "name": "Drink water", "instruction": "Drink one full glass of water.", "nudge": "Take a moment and drink a glass of water.", "windows": ["morning", "afternoon", "evening"] },
+    { "id": "look-away", "name": "Look away", "instruction": "Look at something far away for 60 seconds.", "nudge": "Give your eyes a break from the screen.", "windows": ["morning", "afternoon"] },
+    { "id": "shoulder-rolls", "name": "Shoulder rolls", "instruction": "Roll your shoulders backwards 10 times.", "nudge": "Loosen up your shoulders.", "windows": ["morning", "afternoon", "evening"] },
+    { "id": "neck-movement", "name": "Neck movement", "instruction": "Gently turn your head left and right 5 times.", "nudge": "Give your neck a gentle stretch.", "windows": ["morning", "afternoon", "evening"] },
+    { "id": "stand-up", "name": "Stand up", "instruction": "Stand up from your chair for 60 seconds.", "nudge": "Spend a minute on your feet.", "windows": ["morning", "afternoon"] },
+    { "id": "walk-60-steps", "name": "Walk", "instruction": "Walk 60 steps.", "nudge": "Get up and take 60 steps.", "windows": ["morning", "afternoon", "evening"] },
+    { "id": "stretch-arms", "name": "Stretch your arms", "instruction": "Raise both arms above your head for 20 seconds.", "nudge": "Reach up and stretch.", "windows": ["morning", "afternoon", "evening"] },
+    { "id": "open-window", "name": "Open your window", "instruction": "Open a window for 2 minutes.", "nudge": "Let some fresh air in.", "windows": ["morning", "afternoon"] },
+    { "id": "wash-face", "name": "Wash your face", "instruction": "Wash your face with water.", "nudge": "Refresh yourself with some water.", "windows": ["morning", "evening"] },
+    { "id": "make-bed", "name": "Make your bed", "instruction": "Straighten your pillow and bedsheet.", "nudge": "Start the day with a tidy bed.", "windows": ["morning"] },
+    { "id": "clean-desk", "name": "Clean your desk", "instruction": "Remove 3 things you don't need from your desk.", "nudge": "Clear a little space.", "windows": ["morning", "afternoon"] },
+    { "id": "relax-eyes", "name": "Relax your eyes", "instruction": "Close your eyes for 30 seconds.", "nudge": "Rest your eyes for a moment.", "windows": ["afternoon", "evening"] },
+    { "id": "ankle-rotations", "name": "Ankle rotations", "instruction": "Rotate each ankle 10 times.", "nudge": "Wake up your ankles.", "windows": ["afternoon", "evening"] },
+    { "id": "calf-raises", "name": "Calf raises", "instruction": "Rise onto your toes and lower yourself 10 times.", "nudge": "Get your legs moving.", "windows": ["morning", "afternoon"] },
+    { "id": "smile", "name": "Smile", "instruction": "Hold a gentle smile for 10 seconds.", "nudge": "Give yourself a small smile.", "windows": ["morning", "afternoon", "evening"] },
+    { "id": "tidy-one-thing", "name": "Tidy one thing", "instruction": "Put one misplaced item back where it belongs.", "nudge": "Put one thing in its place.", "windows": ["afternoon", "evening"] },
+    { "id": "finger-stretches", "name": "Finger stretches", "instruction": "Spread your fingers wide, then relax them. Repeat 10 times.", "nudge": "Give your hands a break.", "windows": ["morning", "afternoon"] },
+    { "id": "sit-still", "name": "Sit still", "instruction": "Sit quietly without looking at a screen for 2 minutes.", "nudge": "Take two quiet minutes away from screens.", "windows": ["afternoon", "evening"] }
+  ]
+}
