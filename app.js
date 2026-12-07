@@ -440,13 +440,60 @@
       </div>`;
   }
 
+  /**
+   * Each day of an activity is exactly one of:
+   *   completed – the user completed it
+   *   missed    – its date has fully passed (local calendar) and it wasn't completed
+   *   upcoming  – everything else: future days, and today while it's still in progress
+   * Uses dayStatus(), the same classification the 30-day grid shows. Activities
+   * without a commitment time have no calendar dates, so none of their days can
+   * have passed: they only count completed days, never missed ones.
+   */
+  function activityStats(a, now = new Date()) {
+    let completed = 0, missed = 0;
+    for (let i = 0; i < DAYS; i++) {
+      if (a.days[i]) completed++;
+      else if (dayStatus(a, i, now) === 'past') missed++;
+    }
+    return { completed, missed, upcoming: DAYS - completed - missed };
+  }
+
   /** Overall progress of a goal across all of its activities. */
-  function goalStats(goal) {
+  function goalStats(goal, now = new Date()) {
+    let completed = 0, missed = 0, upcoming = 0;
+    for (const a of goal.activities) {
+      const s = activityStats(a, now);
+      completed += s.completed; missed += s.missed; upcoming += s.upcoming;
+    }
+    // Fulfilment is progress through the commitment, as before: an activity is
+    // completed ÷ 30 days, and a goal is the cumulative total of its activities.
     const total = goal.activities.length * DAYS;
-    const completed = goal.activities.reduce((n, a) => n + countDone(a), 0);
-    const missed = total - completed;
     const pct = total === 0 ? 0 : Math.round((completed / total) * 100);
-    return { total, completed, missed, pct };
+    return { total, completed, missed, upcoming, pct };
+  }
+
+  /**
+   * "Not started yet" when nothing has been completed or genuinely missed (only
+   * upcoming days, including today while it's in progress). Derived from the
+   * activity data every time, never stored.
+   */
+  const notStarted = (s) => s.completed === 0 && s.missed === 0;
+
+  /** The second card: an invitation to begin, or the Missed count. */
+  function secondStatHtml(s) {
+    if (notStarted(s)) {
+      return `
+          <div class="stat stat-start" data-stat-card="start">
+            <span class="stat-start-title">Not started yet</span>
+            <span class="stat-start-sub">Mark today as your beginning.</span>
+          </div>`;
+    }
+    return `
+          <div class="stat stat-missed" data-stat-card="missed">
+            <span class="stat-num" data-stat="missed">${s.missed}</span>
+            <span class="stat-label">Missed</span>
+            <span class="stat-sub">Days not honoured</span>
+          </div>`;
   }
 
   function renderGoalSummary(goal) {
@@ -460,11 +507,7 @@
             <span class="stat-label">Completed</span>
             <span class="stat-sub">Days honoured</span>
           </div>
-          <div class="stat stat-missed">
-            <span class="stat-num" data-stat="missed">${s.missed}</span>
-            <span class="stat-label">Missed</span>
-            <span class="stat-sub">Days not honoured</span>
-          </div>
+          ${secondStatHtml(s)}
         </div>
         <div class="fulfil">
           <div class="fulfil-row">
@@ -485,6 +528,11 @@
   /** Refresh a goal's summary numbers in place (keeps the bar animation). */
   function updateGoalSummary(goalEl, goal) {
     const s = goalStats(goal);
+    // Swap the second card in place when the goal moves between "not started" and "missed".
+    const card = goalEl.querySelector('[data-stat-card]');
+    if (card && card.dataset.statCard !== (notStarted(s) ? 'start' : 'missed')) {
+      card.outerHTML = secondStatHtml(s).trim();
+    }
     goalEl.querySelectorAll('[data-stat="completed"]').forEach((el) => { el.textContent = s.completed; });
     goalEl.querySelectorAll('[data-stat="missed"]').forEach((el) => { el.textContent = s.missed; });
     goalEl.querySelectorAll('[data-stat="pct"]').forEach((el) => { el.textContent = s.pct + '%'; });
@@ -657,7 +705,7 @@
   function renderTopbar(route) {
     if (route.view === 'home' || route.view === 'focus') {
       topbarInner.innerHTML = `
-        <h1 class="app-title">Achieved<svg class="app-badge" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="12"/><path d="M6.6 12.4l3.6 3.5 7.2-7.6"/></svg></h1>
+        <h1 class="app-title">Achieved</h1>
         <div class="topbar-actions">
           <button class="icon-btn" type="button" data-action="open-history" aria-label="History">${ICON_HISTORY}</button>
           <button class="round-btn" type="button" data-action="new-goal" aria-label="New goal">
