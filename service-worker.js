@@ -14,7 +14,7 @@
  * Your data is NOT stored here. It lives in localStorage, which updates and
  * cache clean-up never touch.
  */
-const BUILD = '20261207-195009';
+const BUILD = '20261207-195406';
 const CACHE_PREFIX = 'achieved-';
 const CACHE_VERSION = CACHE_PREFIX + BUILD;
 const NETWORK_TIMEOUT_MS = 4000;

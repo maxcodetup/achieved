@@ -278,43 +278,20 @@ input:focus-visible {
   color: var(--text-2);
 }
 
-/* "Not started yet": an invitation, not a warning. Dark red-to-black gradient
-   with a fine grain, recreated in CSS (no image) so it stays crisp everywhere.
-   Same box as the Missed card it replaces. */
-.stat-start {
-  position: relative;
-  isolation: isolate;
-  overflow: hidden;
-  justify-content: flex-end;
-  border-color: rgba(255, 140, 120, 0.16);
-  color: #fff;
-  background:
-    radial-gradient(95% 90% at 80% -8%, rgba(250, 176, 150, 0.95) 0%, rgba(236, 120, 106, 0.6) 34%, rgba(226, 104, 96, 0) 74%),
-    radial-gradient(130% 95% at 55% 120%, #b1121d 0%, #85101a 38%, rgba(133, 16, 26, 0) 78%),
-    linear-gradient(158deg, #0b0c0e 0%, #1d0b0e 30%, #5e0d14 66%, #7c0c15 100%);
-}
-.stat-start::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.7' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0.33 0.33 0.33 0 0 0.33 0.33 0.33 0 0 0.33 0.33 0.33 0 0 0 0 0 0 1'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-  background-size: 180px 180px;
-  opacity: 0.42;
-  mix-blend-mode: overlay;
-}
+/* "Not started yet": a plain card (same box as Missed) inviting the user to begin. */
+.stat-start { justify-content: flex-end; }
 .stat-start-title {
   font-size: 17px;
   line-height: 1.2;
   font-weight: 600;
   letter-spacing: -0.01em;
-  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.25);
+  color: var(--text);
+  opacity: 0.8;
 }
 .stat-start-sub {
   margin-top: 2px;
   font-size: 12px;
-  color: rgba(255, 255, 255, 0.78);
+  color: var(--text);
 }
 
 .fulfil { margin-top: 16px; }
