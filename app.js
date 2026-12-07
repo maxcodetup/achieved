@@ -1021,6 +1021,12 @@
       ${note}`;
   }
 
+  /** Scroll edge: the top bar shows its hairline only while content is scrolled underneath it. */
+  const topbarEl = document.querySelector('.topbar');
+  const updateScrollEdge = () => { if (topbarEl) topbarEl.classList.toggle('scrolled', window.scrollY > 2); };
+  window.addEventListener('scroll', updateScrollEdge, { passive: true });
+  updateScrollEdge();
+
   function render() {
     const route = getRoute();
     renderTopbar(route);
