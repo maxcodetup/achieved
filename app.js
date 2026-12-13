@@ -444,35 +444,66 @@
   }
 
   /**
-   * Each day of an activity is exactly one of:
-   *   completed – the user completed it
-   *   missed    – its date has fully passed (local calendar) and it wasn't completed
-   *   upcoming  – everything else: future days, and today while it's still in progress
-   * Uses dayStatus(), the same classification the 30-day grid shows. Activities
-   * without a commitment time have no calendar dates, so none of their days can
-   * have passed: they only count completed days, never missed ones.
+   * Consistency of one activity, counted in activity-days (one per activity per
+   * date), from the same day classification the 30-day grid uses (dayStatus):
+   *   completed – a completed day on or after the activity's first eligible date
+   *   missed    – a day on or after it whose local calendar date has ended uncompleted
+   * Never counted: future days; today while it is still pending (today counts
+   * once it is completed, or as missed after it ends); days before Day 1; and
+   * days dated before the activity was added, so choosing a past Day 1 never
+   * creates retroactive misses (or retroactive credit). Activities without a
+   * commitment time have no dates, so a miss can't be known: their completed
+   * days are reported separately (unscheduledDone) and excluded from the rate.
    */
   function activityStats(a, now = new Date()) {
+    if (!isScheduled(a)) return { completed: 0, missed: 0, unscheduledDone: countDone(a) };
+    const since = trackedSince(a);
+    const firstDate = since ? todayKey(new Date(since)) : '';
     let completed = 0, missed = 0;
     for (let i = 0; i < DAYS; i++) {
+      const st = dayStatus(a, i, now);
+      if (st === 'future') break;
+      if (dayDateKey(a.startDate, i) < firstDate) continue;
       if (a.days[i]) completed++;
-      else if (dayStatus(a, i, now) === 'past') missed++;
+      else if (st === 'past') missed++;
     }
-    return { completed, missed, upcoming: DAYS - completed - missed };
+    return { completed, missed, unscheduledDone: 0 };
   }
 
-  /** Overall progress of a goal across all of its activities. */
+  /**
+   * Overall Consistency of a goal: completed ÷ eligible activity-days across all
+   * of its current activities, where eligible = completed + missed. Five
+   * activities on one date are five commitments. Deleted activities leave the
+   * goal (their deletion dialog says their progress is deleted); History keeps
+   * their record. pct is null when nothing is eligible yet ("Not started yet").
+   */
   function goalStats(goal, now = new Date()) {
-    let completed = 0, missed = 0, upcoming = 0;
+    let completed = 0, missed = 0, unscheduledDone = 0;
     for (const a of goal.activities) {
       const s = activityStats(a, now);
-      completed += s.completed; missed += s.missed; upcoming += s.upcoming;
+      completed += s.completed; missed += s.missed; unscheduledDone += s.unscheduledDone;
     }
-    // Fulfilment is progress through the commitment, as before: an activity is
-    // completed ÷ 30 days, and a goal is the cumulative total of its activities.
-    const total = goal.activities.length * DAYS;
-    const pct = total === 0 ? 0 : Math.round((completed / total) * 100);
-    return { total, completed, missed, upcoming, pct };
+    const total = completed + missed;
+    let pct = null;
+    if (total > 0) {
+      // 100% only when every eligible commitment was fulfilled, 0% only when none
+      // was: rounding never turns 199 of 200 into 100%, or 1 of 300 into 0%.
+      pct = completed === total ? 100 : completed === 0 ? 0
+        : Math.min(99, Math.max(1, Math.round((completed / total) * 100)));
+    }
+    // checkIns: every completed day shown on the Completed card, timed or not.
+    return { total, completed, missed, unscheduledDone, checkIns: completed + unscheduledDone, pct };
+  }
+
+  const pctText = (s) => (s.pct === null ? '' : s.pct + '%');
+
+  /** "14 of 23 eligible activity-day commitments fulfilled." or the not-started line. */
+  function consistencyNote(s) {
+    if (s.pct === null) {
+      return s.unscheduledDone > 0 ? '' : 'Consistency appears once a day is completed or has ended.';
+    }
+    const text = `${s.completed} of ${s.total} eligible activity-day ${s.total === 1 ? 'commitment' : 'commitments'} fulfilled.`;
+    return s.unscheduledDone > 0 ? text + ' Activities without a commitment time aren’t included.' : text;
   }
 
   // ------------------------------------------------------------------------
@@ -596,7 +627,7 @@
    * upcoming days, including today while it's in progress). Derived from the
    * activity data every time, never stored.
    */
-  const notStarted = (s) => s.completed === 0 && s.missed === 0;
+  const notStarted = (s) => s.completed === 0 && s.missed === 0 && !s.unscheduledDone;
 
   /** The second card: an invitation to begin, or the Missed count. */
   function secondStatHtml(s) {
@@ -608,7 +639,7 @@
           <div class="stat stat-missed" data-stat-card="missed">
             <span class="stat-num" data-stat="missed">${s.missed}</span>
             <span class="stat-label">Missed</span>
-            <span class="stat-sub">Days not honoured</span>
+            <span class="stat-sub">Activity-days missed</span>
           </div>`;
   }
 
@@ -619,24 +650,21 @@
       <div class="goal-summary">
         <div class="stat-grid">
           <div class="stat stat-done">
-            <span class="stat-num" data-stat="completed">${s.completed}</span>
+            <span class="stat-num" data-stat="completed">${s.checkIns}</span>
             <span class="stat-label">Completed</span>
-            <span class="stat-sub">Days honoured</span>
+            <span class="stat-sub">Activity-days fulfilled</span>
           </div>
           ${secondStatHtml(s)}
         </div>
         <div class="fulfil">
           <div class="fulfil-row">
-            <span>Commitment fulfilment</span>
-            <span class="fulfil-pct" data-stat="pct">${s.pct}%</span>
+            <span>Overall Consistency</span>
+            <span class="fulfil-pct${s.pct === null ? ' pending' : ''}" data-stat="pct-row">${s.pct === null ? 'Not started yet' : s.pct + '%'}</span>
           </div>
-          <div class="bar" role="progressbar" aria-label="Commitment fulfilment" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${s.pct}">
-            <div class="bar-fill" style="width:${s.pct}%"></div>
+          <div class="bar" role="progressbar" aria-label="Overall Consistency" aria-valuemin="0" aria-valuemax="100"${s.pct === null ? ' aria-valuetext="Not started yet"' : ` aria-valuenow="${s.pct}"`}>
+            <div class="bar-fill" style="width:${s.pct || 0}%"></div>
           </div>
-          <div class="fulfil-foot">
-            <span><span data-stat="completed">${s.completed}</span> fulfilled</span>
-            <span><span data-stat="missed">${s.missed}</span> missed</span>
-          </div>
+          <p class="fulfil-note" data-stat="note"${consistencyNote(s) ? '' : ' hidden'}>${escapeHtml(consistencyNote(s))}</p>
         </div>
       </div>`;
   }
@@ -652,20 +680,26 @@
       card.outerHTML = secondStatHtml(s).trim();
       watchStartCards();
     }
-    goalEl.querySelectorAll('[data-stat="completed"]').forEach((el) => { el.textContent = s.completed; });
+    goalEl.querySelectorAll('[data-stat="completed"]').forEach((el) => { el.textContent = s.checkIns; });
     goalEl.querySelectorAll('[data-stat="missed"]').forEach((el) => { el.textContent = s.missed; });
-    goalEl.querySelectorAll('[data-stat="pct"]').forEach((el) => { el.textContent = s.pct + '%'; });
+    goalEl.querySelectorAll('[data-stat="pct"]').forEach((el) => { el.textContent = pctText(s); });
+    goalEl.querySelectorAll('[data-stat="pct-row"]').forEach((el) => {
+      el.textContent = s.pct === null ? 'Not started yet' : s.pct + '%';
+      el.classList.toggle('pending', s.pct === null);
+    });
+    goalEl.querySelectorAll('[data-stat="note"]').forEach((el) => { el.textContent = consistencyNote(s); el.hidden = !el.textContent; });
     const bar = goalEl.querySelector('.bar');
     if (bar) {
-      bar.setAttribute('aria-valuenow', s.pct);
-      bar.querySelector('.bar-fill').style.width = s.pct + '%';
+      if (s.pct === null) { bar.removeAttribute('aria-valuenow'); bar.setAttribute('aria-valuetext', 'Not started yet'); }
+      else { bar.setAttribute('aria-valuenow', s.pct); bar.removeAttribute('aria-valuetext'); }
+      bar.querySelector('.bar-fill').style.width = (s.pct || 0) + '%';
     }
   }
 
   function renderGoal(goal) {
     const n = goal.activities.length;
     const meta = n === 0 ? 'No activities yet' : n === 1 ? '1 activity' : `${n} activities`;
-    const pct = n === 0 ? '' : `<span class="goal-pct" data-stat="pct">${goalStats(goal).pct}%</span>`;
+    const pct = n === 0 ? '' : `<span class="goal-pct" data-stat="pct" aria-label="Overall Consistency">${pctText(goalStats(goal))}</span>`;
     return `
       <section class="goal" data-goal-id="${escapeHtml(goal.id)}">
         <div class="goal-head">

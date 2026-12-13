@@ -414,10 +414,12 @@ input:focus-visible {
   transition: width 300ms ease;
 }
 
-.fulfil-foot {
-  display: flex;
-  justify-content: space-between;
+.fulfil-pct.pending { color: var(--text-2); font-weight: 500; }
+
+.fulfil-note {
+  margin: 0;
   font-size: 12px;
+  line-height: 1.4;
   color: var(--text-2);
   font-variant-numeric: tabular-nums;
 }
