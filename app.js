@@ -319,6 +319,7 @@
 
   // Keep multiple open tabs in sync.
   window.addEventListener('storage', (e) => {
+    if (e.key === 'achieved:insight') { insight = loadInsight(); render(); return; }
     if (e.key === STORAGE_KEY || e.key === HISTORY_KEY) {
       state = load();
       historyLog = loadHistory() || historyLog;
@@ -436,7 +437,9 @@
           <button type="button" class="menu-btn" data-action="activity-menu" aria-label="Options for ${escapeHtml(activity.name)}">${ICON_MORE}</button>
         </div>
         ${scheduleLine(activity, now)}
+        ${planLineHtml(activity)}
         <div class="days" role="group" aria-label="${escapeHtml(activity.name)}: 30 days">${cells}</div>
+        ${behaviourCardHtml(goal, activity)}
       </div>`;
   }
 
@@ -691,8 +694,10 @@
         </div>`;
       return;
     }
+    cardCache = currentCard(); // one behavioural card at most, worked out once per render
     app.innerHTML = `<div id="reminder-slot">${bannerHtml()}</div><div id="discover-slot">${discoveryBannerHtml()}</div>` +
       state.goals.map(renderGoal).join('');
+    cardCache = null;
     watchStartCards();
   }
 
@@ -718,6 +723,7 @@
     if (parts[0] === 'discover' && parts[1]) {
       return { view: 'discover', id: parts[1], time: /^\d{4}$/.test(parts[2] || '') ? parts[2] : null, count: Number(parts[3]) || 0 };
     }
+    if (parts[0] === 'insights') return { view: 'insights' };
     if (parts[0] !== 'history') return { view: 'home' };
     if (!parts[1]) return { view: 'goals' };
     if (!parts[2] || !CATEGORY_KEYS.includes(parts[2])) return { view: 'goal', goalId: parts[1] };
@@ -730,7 +736,7 @@
 
   function parentOf(route) {
     if (route.view === 'category') return { href: hrefGoal(route.goalId), label: historyGoal(route.goalId).name };
-    if (route.view === 'goal') return { href: hrefGoals(), label: 'History' };
+    if (route.view === 'goal' || route.view === 'insights') return { href: hrefGoals(), label: 'History' };
     return { href: '#/', label: 'Achieved' };
   }
 
@@ -857,6 +863,15 @@
     }).join('');
     return `
       <h2 class="page-title">History</h2>
+      <div class="list">
+        <button type="button" class="row" data-action="nav" data-href="#/insights">
+          <span class="row-main">
+            <span class="row-title">My Insights</span>
+            <span class="row-sub">What your own activity shows, and adjustments you’ve tried</span>
+          </span>
+          <span class="row-chevron">${ICON_CHEVRON}</span>
+        </button>
+      </div>
       ${goals.length
         ? `<div class="list">${rows}</div>`
         : '<p class="history-empty">No goals yet. History appears here as soon as you create one.</p>'}`;
@@ -889,6 +904,8 @@
     return `Activity date: ${fmtDayKey(e.activityDate, true)}` + (e.scheduledTime ? ` · Scheduled ${fmtClock(e.scheduledTime)}` : '');
   }
 
+  const viaText = (e) => (e.via === 'adjustment' ? 'Changed by accepting a suggested adjustment' : '');
+
   /** Turn one event into { title, text, extra, tone }. */
   function describe(e) {
     const act = escapeHtml(e.activityName || '');
@@ -919,7 +936,7 @@
       case 'activity:created':
         return { title: act, text: 'Activity created', tone: 'grey' };
       case 'activity:renamed':
-        return { title: 'Activity renamed', text: `${q(e.from)} → ${q(e.to)}`, tone: 'grey' };
+        return { title: 'Activity renamed', text: `${q(e.from)} → ${q(e.to)}`, extra: viaText(e), tone: 'grey' };
       case 'activity:deleted':
         return { title: act, text: `Activity deleted${e.reason === 'goal-deleted' ? ' with its goal' : ''} · had ${e.completed || 0}/${DAYS} days completed`, tone: 'grey' };
       case 'activity:imported':
@@ -930,7 +947,7 @@
         return { title: act, text: `Commitment time set to ${fmtClock(e.to)}`,
           extra: e.startDate ? `Day 1: ${fmtDayKey(e.startDate, true)}` : '', tone: 'grey' };
       case 'commitment:time-changed':
-        return { title: act, text: `Commitment time changed: ${fmtClock(e.from)} → ${fmtClock(e.to)}`, tone: 'grey' };
+        return { title: act, text: `Commitment time changed: ${fmtClock(e.from)} → ${fmtClock(e.to)}`, extra: viaText(e), tone: 'grey' };
       case 'commitment:time-removed':
         return { title: act, text: `Commitment time removed (was ${fmtClock(e.from)})`,
           extra: 'Days are plain counters again, with no time lock.', tone: 'grey' };
@@ -1036,6 +1053,7 @@
     if (route.view === 'discover') return renderDiscovery(route);
     app.innerHTML = `<div class="history">${
       route.view === 'goals' ? renderHistoryGoals()
+        : route.view === 'insights' ? renderInsights()
         : route.view === 'goal' ? renderHistoryGoal(route)
         : renderHistoryCategory(route)
     }</div>`;
@@ -1055,7 +1073,7 @@
     closeSheet(true);
 
     const root = document.createElement('div');
-    root.className = 'sheet-root' + (opts.variant === 'alert' ? ' alert' : '');
+    root.className = 'sheet-root' + (opts.variant === 'alert' ? ' alert' : '') + (opts.className ? ' ' + opts.className : '');
     root.innerHTML = `
       <div class="sheet-backdrop" data-sheet-cancel></div>
       <div class="sheet" role="dialog" aria-modal="true" aria-label="${escapeHtml(opts.title || '')}">
@@ -1086,13 +1104,13 @@
     };
 
     root.addEventListener('click', (e) => {
-      if (e.target.closest('[data-sheet-cancel]')) return closeSheet();
+      if (e.target.closest('[data-sheet-cancel]')) { closeSheet(); if (opts.onDismiss) opts.onDismiss(); return; }
       const btn = e.target.closest('[data-sheet-action]');
       if (btn && !btn.disabled) run(Number(btn.dataset.sheetAction));
     });
 
     root.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') { e.preventDefault(); closeSheet(); }
+      if (e.key === 'Escape') { e.preventDefault(); closeSheet(); if (opts.onDismiss) opts.onDismiss(); }
       if (e.key === 'Enter' && input && e.target === input && primaryIndex >= 0) {
         e.preventDefault();
         run(primaryIndex);
@@ -1260,10 +1278,12 @@
                   startDate: activity.startDate }, ref, timeZoneInfo()));
               }
             })) {
-              if (opts.onAdded) return opts.onAdded(goal, activity);
+              noteActivityCreated(goal, activity);
+              if (opts.onAdded) return askObstacles(goal, activity, () => opts.onAdded(goal, activity));
               render();
               const el = app.querySelector(`[data-activity-id="${CSS.escape(activity.id)}"]`);
               if (el) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+              askObstacles(goal, activity);
             }
           },
         },
@@ -1292,9 +1312,10 @@
       title: activity.name,
       actions: [
         { label: 'Edit Activity', run: () => editActivity(goalId, activityId) },
+      ].concat(planFor(activityId) ? [{ label: 'Remove Plan', run: () => removePlan(goalId, activityId) }] : []).concat([
         { label: 'Delete Activity', style: 'destructive', run: () => confirmDeleteActivity(goalId, activityId) },
         { label: 'Cancel', style: 'cancel' },
-      ],
+      ]),
     });
   }
 
@@ -1321,6 +1342,39 @@
     });
   }
 
+  /**
+   * Change an activity's name and/or commitment time, logging each change to
+   * History. Used by Edit Activity and by an accepted adjustment (via set),
+   * so both record changes identically. Completed days are never touched.
+   */
+  function applyActivityChange(goal, activity, name, sched, extra = {}) {
+    const oldTime = isTime(activity.time) ? activity.time : null;
+    const oldStart = isDateKey(activity.startDate) ? activity.startDate : null;
+    const newStart = sched.time ? sched.startDate : oldStart; // keep the date if the time is removed
+    const changed = name !== activity.name || sched.time !== oldTime || (sched.time && newStart !== oldStart);
+    if (!changed) return false;
+    const ok = commit(() => {
+      const ref = activityRef(goal, activity);
+      if (name !== activity.name) {
+        logEvent(Object.assign({ category: 'activity', type: 'renamed', from: activity.name, to: name }, ref, extra));
+        activity.name = name;
+        ref.activityName = name;
+      }
+      if (sched.time !== oldTime) {
+        const type = !oldTime ? 'time-set' : !sched.time ? 'time-removed' : 'time-changed';
+        logEvent(Object.assign({ category: 'commitment', type, from: oldTime, to: sched.time,
+          startDate: newStart }, ref, timeZoneInfo(), extra));
+      }
+      if (sched.time && oldStart && newStart !== oldStart) {
+        logEvent(Object.assign({ category: 'commitment', type: 'start-changed', from: oldStart, to: newStart }, ref, extra));
+      }
+      activity.time = sched.time;
+      activity.startDate = newStart;
+    });
+    if (ok) { detectMissed(); rememberNames(goal, [activity]); }
+    return ok;
+  }
+
   function editActivity(goalId, activityId) {
     const activity = findActivity(goalId, activityId);
     if (!activity) return;
@@ -1335,33 +1389,7 @@
           label: 'Save', style: 'primary',
           run: (name, root) => {
             const goal = findGoal(goalId);
-            const sched = readScheduleFields(root);
-            const oldTime = isTime(activity.time) ? activity.time : null;
-            const oldStart = isDateKey(activity.startDate) ? activity.startDate : null;
-            const newStart = sched.time ? sched.startDate : oldStart; // keep the date if the time is removed
-            const changed = name !== activity.name || sched.time !== oldTime || (sched.time && newStart !== oldStart);
-            if (!changed) return;
-            if (commit(() => {
-              const ref = activityRef(goal, activity);
-              if (name !== activity.name) {
-                logEvent(Object.assign({ category: 'activity', type: 'renamed', from: activity.name, to: name }, ref));
-                activity.name = name;
-                ref.activityName = name;
-              }
-              if (sched.time !== oldTime) {
-                const type = !oldTime ? 'time-set' : !sched.time ? 'time-removed' : 'time-changed';
-                logEvent(Object.assign({ category: 'commitment', type, from: oldTime, to: sched.time,
-                  startDate: newStart }, ref, timeZoneInfo()));
-              }
-              if (sched.time && oldStart && newStart !== oldStart) {
-                logEvent(Object.assign({ category: 'commitment', type: 'start-changed', from: oldStart, to: newStart }, ref));
-              }
-              activity.time = sched.time;
-              activity.startDate = newStart;
-            })) {
-              detectMissed();
-              render();
-            }
+            if (applyActivityChange(goal, activity, name, readScheduleFields(root))) render();
           },
         },
         { label: 'Cancel', style: 'cancel' },
@@ -1390,7 +1418,7 @@
               }
               logEvent(Object.assign({ category: 'goal', type: 'deleted', activityCount: n }, goalRef(goal)));
               state.goals = state.goals.filter((g) => g.id !== goalId);
-            })) render();
+            })) { rememberNames(goal, goal.activities); render(); }
           },
         },
         { label: 'Cancel', style: 'cancel' },
@@ -1416,7 +1444,7 @@
               logEvent(Object.assign({ category: 'activity', type: 'deleted', completed: done },
                 activityRef(goal, activity)));
               goal.activities = goal.activities.filter((a) => a.id !== activityId);
-            })) render();
+            })) { rememberNames(goal, [activity]); render(); }
           },
         },
         { label: 'Cancel', style: 'cancel' },
@@ -2210,6 +2238,837 @@
   loadLibrary();
 
   // ------------------------------------------------------------------------
+  // Understand My Activity: the behavioural layer.
+  //   First order  – what is happening: opportunities() reads the existing 30-day
+  //                  data (completed and missed days); nothing is tracked twice.
+  //   Second order – why: obstacles anticipated at creation, and a check-in after
+  //                  repeated misses (the user's own words, never assumed).
+  //   Third order  – how to influence it: one rule-based adjustment, applied only
+  //                  when the user confirms it, then observed over the next days.
+  //
+  // Stored on this device only, under INSIGHT_KEY (never sent to the push server):
+  // {
+  //   version: 1, clearedAt?: ISO,
+  //   activities: { [activityId]: {
+  //     goalId, goalName, name,             // last known, so records outlive deletion
+  //     createdAt: ISO | null,              // when the activity was added (null: before this feature)
+  //     obstacles: { at, items: [key], other, skipped } | null,
+  //     plan: { text, interventionId, at } | null,   // an accepted cue, shown on the activity
+  //     checkins: [ { id, runStart, runEnd, count, shownAt, status: 'open'|'answered'|'dismissed',
+  //                   answeredAt?, reason?, other? } ],
+  //     interventions: [ { id, checkinId, reason, kind, at, status: 'suggested'|'accepted'|'kept'|'rejected',
+  //                        decidedAt?, startAt?, change?: { from: {name,time}, to: {name,time} },
+  //                        planText?, baseline?: { done, total }, outcome?: { at, done, total },
+  //                        feedback?: { answer, at }, feedbackSkippedAt? } ],
+  //     planRemovals: [ { at, text } ]
+  //   } }
+  // }
+  // ------------------------------------------------------------------------
+
+  const INSIGHT_KEY = 'achieved:insight';
+
+  /** Tunable thresholds (change here to experiment). */
+  const BEHAVIOUR = {
+    missedInARow: 2,            // consecutive missed opportunities before a check-in
+    checkinCooldownDays: 7,     // at most one check-in per activity in this many days
+    evaluateAfter: 5,           // opportunities observed after an adjustment before asking how it went
+    keptCooldownDays: 30,       // "Keep my current activity": don't offer that adjustment again for this long
+    insightMinOpportunities: 10, // per group, before comparing groups
+    changeMinOpportunities: 5,   // before and after a time change
+    insightMinDifference: 20,    // percentage points
+  };
+
+  const OBSTACLES = [
+    ['tired', 'I might feel tired.'],
+    ['time', 'I might run out of time.'],
+    ['forget', 'I might forget.'],
+    ['distracted', 'I might get distracted.'],
+    ['motivation', 'I might lose motivation.'],
+    ['surroundings', 'My surroundings might make it difficult.'],
+    ['demanding', 'The activity might feel too demanding.'],
+    ['unsure', 'I’m not sure yet.'],
+    ['other', 'Something else.'],
+  ];
+  const REASONS = [
+    ['tired', 'I was too tired.'],
+    ['time', 'I ran out of time.'],
+    ['forgot', 'I forgot.'],
+    ['not-feel', 'I didn’t feel like doing it.'],
+    ['unexpected', 'Something unexpected happened.'],
+    ['other', 'Something else.'],
+  ];
+  // Offered under "Something else", so every rule has a way to be reached.
+  const MORE_REASONS = [
+    ['distracted', 'I got distracted.'],
+    ['surroundings', 'My surroundings made it difficult.'],
+    ['demanding', 'It felt too demanding.'],
+  ];
+  const reasonLabel = (key) => (REASONS.concat(MORE_REASONS).find((r) => r[0] === key) || [key, 'Something else.'])[1];
+  const obstacleLabel = (key) => (OBSTACLES.find((o) => o[0] === key) || [key, key])[1];
+  const FEEDBACK = [
+    ['much', 'Yes, much easier.'],
+    ['little', 'A little easier.'],
+    ['none', 'No difference.'],
+    ['harder', 'It made things harder.'],
+  ];
+  const feedbackLabel = (key) => (FEEDBACK.find((f) => f[0] === key) || [key, key])[1];
+
+  function emptyInsight() { return { version: 1, activities: {} }; }
+
+  function loadInsight() {
+    let raw = null;
+    try { raw = localStorage.getItem(INSIGHT_KEY); } catch (_) { return emptyInsight(); }
+    if (raw == null) return emptyInsight();
+    try {
+      const d = JSON.parse(raw);
+      if (!d || typeof d.activities !== 'object' || !d.activities) return emptyInsight();
+      for (const r of Object.values(d.activities)) {
+        if (!Array.isArray(r.checkins)) r.checkins = [];
+        if (!Array.isArray(r.interventions)) r.interventions = [];
+        if (!Array.isArray(r.planRemovals)) r.planRemovals = [];
+      }
+      return { version: 1, clearedAt: typeof d.clearedAt === 'string' ? d.clearedAt : undefined, activities: d.activities };
+    } catch (_) {
+      try { localStorage.setItem(INSIGHT_KEY + ':unreadable:' + Date.now(), raw); } catch (__) { /* ignore */ }
+      return emptyInsight();
+    }
+  }
+
+  let insight = loadInsight();
+
+  function saveInsight() {
+    try { localStorage.setItem(INSIGHT_KEY, JSON.stringify(insight)); return true; } catch (_) {
+      notice('Could not save. Your device storage may be full.');
+      insight = loadInsight(); // never show what isn't saved
+      return false;
+    }
+  }
+
+  /** The record for an activity (created on first write), with its latest names. */
+  function record(goal, activity) {
+    let r = insight.activities[activity.id];
+    if (!r) {
+      r = insight.activities[activity.id] = { createdAt: null, obstacles: null, plan: null,
+        checkins: [], interventions: [], planRemovals: [] };
+    }
+    r.goalId = goal.id; r.goalName = goal.name; r.name = activity.name;
+    return r;
+  }
+
+  /** Keep behavioural records labelled with an activity's latest names (they outlive renames and deletion). */
+  function rememberNames(goal, activities) {
+    let any = false;
+    for (const a of activities) if (insight.activities[a.id]) { record(goal, a); any = true; }
+    if (any) saveInsight();
+  }
+
+  const planFor = (activityId) => { const r = insight.activities[activityId]; return r && r.plan ? r.plan : null; };
+
+  function noteActivityCreated(goal, activity) {
+    record(goal, activity).createdAt = new Date().toISOString();
+    saveInsight();
+  }
+
+  // ---------------------------------------------------------------- first order: what is happening
+
+  /** When the activity was added: its own record, else its History "created" event, else unknown (null). */
+  function trackedSince(a) {
+    const r = insight.activities[a.id];
+    if (r && r.createdAt) return r.createdAt;
+    const ev = historyLog.events.find((e) => e.activityId === a.id && e.category === 'activity' && e.type === 'created');
+    return ev ? ev.at : null;
+  }
+
+  /**
+   * Resolved opportunities of a scheduled activity, oldest first:
+   * [{ i, date, time, at, done }]. Built only from the existing 30-day data:
+   *  - completed days count as done;
+   *  - days whose date has passed uncompleted (dayStatus 'past') count as missed;
+   *  - future days, and today while still pending, never count;
+   *  - days whose commitment moment came before the activity was added never
+   *    count, so a Day 1 set in the past creates no retroactive misses here.
+   * Activities without a commitment time have no dates, so no opportunities.
+   */
+  function opportunities(a, now = new Date()) {
+    if (!isScheduled(a)) return [];
+    const since = trackedSince(a);
+    const sinceMs = since ? Date.parse(since) : -Infinity;
+    const missedTimes = {};
+    for (const e of historyLog.events) {
+      if (e.activityId === a.id && e.category === 'completion' && e.type === 'missed' && e.activityDate) missedTimes[e.activityDate] = e.scheduledTime;
+    }
+    const out = [];
+    for (let i = 0; i < DAYS; i++) {
+      const st = dayStatus(a, i, now);
+      if (st === 'future') break;
+      const date = dayDateKey(a.startDate, i);
+      const c = a.completions && a.completions[i + 1];
+      const time = (c && isTime(c.scheduledTime) && c.scheduledTime) || (isTime(missedTimes[date]) && missedTimes[date]) || a.time;
+      const at = unlockAt(a.startDate, i, time).getTime();
+      if (at < sinceMs) continue;
+      if (a.days[i]) out.push({ i, date, time, at, done: true });
+      else if (st === 'past') out.push({ i, date, time, at, done: false });
+    }
+    return out;
+  }
+
+  const rateOf = (ops) => ({ done: ops.filter((o) => o.done).length, total: ops.length });
+  const pct = (x) => (x.total ? Math.round((x.done / x.total) * 100) : 0);
+  const yesterdayKey = (now) => dateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
+  const WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
+  const word = (n) => WORDS[n] || String(n);
+
+  /** The current run of consecutive missed opportunities, if it is recent (ends yesterday or later). */
+  function missedRun(a, now = new Date()) {
+    const ops = opportunities(a, now);
+    let n = 0;
+    for (let k = ops.length - 1; k >= 0 && !ops[k].done; k--) n++;
+    if (!n) return null;
+    const last = ops[ops.length - 1];
+    if (last.date < yesterdayKey(now)) return null; // an old pattern (e.g. a cycle that ended long ago)
+    return { count: n, start: ops[ops.length - n].date, end: last.date };
+  }
+
+  // ---------------------------------------------------------------- second order: why
+
+  /** An accepted adjustment still waiting for enough days to evaluate. */
+  function evaluating(r, a, now) {
+    return r.interventions.find((iv) => iv.status === 'accepted' && !evaluation(iv, a, now).ready);
+  }
+
+  /**
+   * Whether this activity should show a check-in now. Never before the
+   * threshold, never twice for the same run of misses (answered, skipped or
+   * already on screen), at most once per cooldown, never while an adjustment
+   * is being observed, and never for a run older than a "Clear".
+   */
+  function checkinDue(a, now = new Date()) {
+    const run = missedRun(a, now);
+    if (!run || run.count < BEHAVIOUR.missedInARow) return null;
+    if (insight.clearedAt && run.start <= dateKey(new Date(insight.clearedAt))) return null;
+    const r = insight.activities[a.id];
+    if (!r) return { run, checkin: null };
+    const same = r.checkins.find((c) => c.runStart === run.start);
+    if (same) return same.status === 'open' ? { run, checkin: same } : null;
+    const last = r.checkins[r.checkins.length - 1];
+    if (last && now - Date.parse(last.shownAt) < BEHAVIOUR.checkinCooldownDays * 86400000) return null;
+    if (evaluating(r, a, now)) return null;
+    return { run, checkin: null };
+  }
+
+  // ---------------------------------------------------------------- third order: how to influence it
+
+  const UNITS = 'min|mins|minute|minutes|hour|hours|hr|hrs|step|steps|page|pages|km|kms|mile|miles|rep|reps|push-?ups|pushups|squats|times|glasses|words|laps|sets|chapters|breaths';
+  /** "Walk for 20 minutes" → "Walk for 10 minutes"; null when there is no amount to halve. */
+  function halveName(name) {
+    const m = name.match(new RegExp(`(\\d+)(\\s*)(${UNITS})\\b`, 'i'));
+    if (!m) return null;
+    const n = Number(m[1]);
+    if (n < 2) return null;
+    return cleanName(name.slice(0, m.index) + Math.max(1, Math.round(n / 2)) + m[2] + m[3] + name.slice(m.index + m[0].length));
+  }
+
+  /** An earlier time for evening and afternoon commitments; a little later for early mornings. */
+  function shiftedTime(time) {
+    const h = Number(time.slice(0, 2));
+    if (h >= 17) return { time: '13:00', earlier: true };
+    if (h >= 12) return { time: '10:00', earlier: true };
+    const later = Math.min(h + 2, 11);
+    return later === h ? null : { time: pad2(later) + time.slice(2), earlier: false };
+  }
+
+  const ANCHORS = ['After breakfast', 'After lunch', 'When I get home', 'After brushing my teeth'];
+  const CLEARERS = ['Put my phone in another room', 'Close other apps and tabs', 'Go somewhere quieter', 'Get everything ready beforehand'];
+
+  /** Rule table: what the user said → adjustments to consider, in order. */
+  const RULES = {
+    tired: ['shift-time', 'smaller'],
+    time: ['smaller', 'shift-time'],
+    forgot: ['anchor'],
+    'not-feel': ['smaller'],
+    distracted: ['environment'],
+    surroundings: ['environment', 'shift-time'],
+    demanding: ['smaller'],
+  };
+
+  /** Build one concrete adjustment of `kind` for this activity, or null when it doesn't apply. */
+  function buildAdjustment(kind, a, reason) {
+    const q = (s) => `“${s}”`;
+    if (kind === 'shift-time') {
+      if (!isTime(a.time)) return null;
+      const t = shiftedTime(a.time);
+      if (!t) return null;
+      const name = reason === 'tired' ? (halveName(a.name) || a.name) : a.name;
+      return {
+        kind, question: t.earlier ? 'Would an earlier time be easier?' : 'Would a slightly later time be easier?',
+        text: `Try ${q(name)} at ${fmtClock(t.time)}` + (name !== a.name ? ` instead of ${q(a.name)} at ${fmtClock(a.time)}.` : ` instead of ${fmtClock(a.time)}.`),
+        change: { from: { name: a.name, time: a.time }, to: { name, time: t.time } },
+      };
+    }
+    if (kind === 'smaller') {
+      const name = halveName(a.name);
+      if (name) {
+        return { kind, question: 'Would a shorter version be easier to keep?',
+          text: `Try ${q(name)} for now. You can make it longer again whenever you like.`,
+          change: { from: { name: a.name, time: a.time }, to: { name, time: a.time } } };
+      }
+      return { kind, question: 'Would a smaller start help?',
+        text: 'Commit to just the first two minutes. Carry on only if you want to.',
+        plan: { options: ['Start with just two minutes'] } };
+    }
+    if (kind === 'anchor') {
+      return { kind, question: 'Would linking it to something you already do help?',
+        text: 'Do it straight after something that already happens every day, such as lunch or getting home.',
+        plan: { options: ANCHORS } };
+    }
+    if (kind === 'environment') {
+      return { kind, question: 'Would changing your surroundings help?',
+        text: 'Before you start, remove one distraction, or move somewhere it’s easier to begin.',
+        plan: { options: CLEARERS } };
+    }
+    return null;
+  }
+
+  /**
+   * Pick ONE adjustment for the reason given: the first rule that applies to
+   * this activity and that the user hasn't turned down ("Not useful" never
+   * again; "Keep my current activity" not for keptCooldownDays) and isn't
+   * already being tried.
+   */
+  function chooseAdjustment(r, a, reason, now = new Date()) {
+    for (const kind of RULES[reason] || []) {
+      const past = r.interventions.filter((iv) => iv.kind === kind);
+      if (past.some((iv) => iv.status === 'rejected')) continue;
+      if (past.some((iv) => iv.status === 'kept' && now - Date.parse(iv.decidedAt) < BEHAVIOUR.keptCooldownDays * 86400000)) continue;
+      if (past.some((iv) => iv.status === 'accepted' && !evaluation(iv, a, now).ready)) continue;
+      const adj = buildAdjustment(kind, a, reason);
+      if (adj) return adj;
+    }
+    return null;
+  }
+
+  // ---------------------------------------------------------------- evaluation
+
+  /** The first `evaluateAfter` opportunities after an adjustment started. */
+  function evaluation(iv, a, now = new Date()) {
+    const n = BEHAVIOUR.evaluateAfter;
+    if (!a || !iv.startAt) return { ready: false, seen: 0, need: n };
+    const start = Date.parse(iv.startAt);
+    const after = opportunities(a, now).filter((o) => o.at >= start).slice(0, n);
+    if (after.length < n) return { ready: false, seen: after.length, need: n };
+    return Object.assign({ ready: true, need: n }, rateOf(after));
+  }
+
+  function observedText(iv, done, total) {
+    const b = iv.baseline;
+    const before = b && b.total ? ` Before the change: ${b.done} of the previous ${b.total}.` : '';
+    return `Completed on ${done} of the ${total} scheduled days since the change.${before}`;
+  }
+
+  // ---------------------------------------------------------------- which card to show
+
+  let cardCache = null; // computed once per home render
+
+  /**
+   * At most one behavioural card on screen. In order: a suggestion waiting
+   * for an answer, a follow-up that's ready, then a new check-in.
+   */
+  function currentCard(now = new Date()) {
+    const live = [];
+    for (const g of state.goals) for (const a of g.activities) live.push({ g, a });
+    for (const { g, a } of live) {
+      const r = insight.activities[a.id];
+      const iv = r && r.interventions.find((x) => x.status === 'suggested');
+      if (iv) return { type: 'suggestion', goalId: g.id, activityId: a.id, iv };
+    }
+    for (const { g, a } of live) {
+      const r = insight.activities[a.id];
+      if (!r) continue;
+      for (const iv of r.interventions) {
+        if (iv.status !== 'accepted' || iv.feedback || iv.feedbackSkippedAt) continue;
+        const ev = evaluation(iv, a, now);
+        if (!ev.ready) continue;
+        if (!iv.outcome) { iv.outcome = { at: now.toISOString(), done: ev.done, total: ev.total }; saveInsight(); }
+        return { type: 'followup', goalId: g.id, activityId: a.id, iv };
+      }
+    }
+    for (const { g, a } of live) {
+      const due = checkinDue(a, now);
+      if (!due) continue;
+      // A new check-in is recorded (shownAt) only when its card is actually drawn: behaviourCardHtml.
+      return { type: 'checkin', goal: g, goalId: g.id, activityId: a.id, checkin: due.checkin, run: due.run };
+    }
+    return null;
+  }
+
+  const chip = (action, key, label, extra = '') =>
+    `<button type="button" class="bh-chip"${action ? ` data-action="${action}"` : ''} data-key="${escapeHtml(key)}"${extra}>${escapeHtml(label)}</button>`;
+
+  /** The card for this activity, if it's the one card on screen. */
+  function behaviourCardHtml(goal, a) {
+    const card = cardCache !== null ? cardCache : currentCard();
+    if (!card || card.activityId !== a.id) return '';
+    const name = `“${escapeHtml(a.name)}”`;
+    if (card.type === 'checkin') {
+      if (!card.checkin) { // first time on screen: record it, once
+        const c = { id: uid(), runStart: card.run.start, runEnd: card.run.end, count: card.run.count,
+          shownAt: new Date().toISOString(), status: 'open' };
+        record(card.goal, a).checkins.push(c);
+        if (!saveInsight()) return '';
+        card.checkin = c;
+      }
+      const n = card.run.count;
+      return `
+        <div class="bh-card" data-bh-id="${escapeHtml(card.checkin.id)}" role="group" aria-label="Check-in">
+          <p class="bh-kicker">Check-in</p>
+          <p class="bh-title">${name} hasn’t happened on the last ${word(n)} scheduled days.</p>
+          <p class="bh-text">Can you tell us what got in the way?</p>
+          <div class="bh-chips">${REASONS.map(([k, l]) => chip(k === 'other' ? 'bh-other' : 'bh-reason', k, l)).join('')}</div>
+          <div class="bh-more" hidden>
+            <div class="bh-chips">${MORE_REASONS.map(([k, l]) => chip('bh-reason', k, l)).join('')}</div>
+            <div class="bh-row">
+              <input class="field-input bh-input" type="text" maxlength="${MAX_NAME}" placeholder="Or describe it (optional)" aria-label="What got in the way">
+              <button type="button" class="reminder-btn" data-action="bh-other-send">Send</button>
+            </div>
+          </div>
+          <div class="bh-foot"><button type="button" class="text-btn bh-skip" data-action="bh-skip">Skip</button></div>
+        </div>`;
+    }
+    if (card.type === 'suggestion') {
+      const iv = card.iv;
+      const said = iv.reason === 'other' && iv.other ? `“${escapeHtml(iv.other)}”` : escapeHtml(reasonLabel(iv.reason));
+      return `
+        <div class="bh-card" data-bh-id="${escapeHtml(iv.id)}" role="group" aria-label="Suggested adjustment">
+          <p class="bh-kicker">Suggestion</p>
+          <p class="bh-title">${escapeHtml(iv.question)}</p>
+          <p class="bh-text">${escapeHtml(iv.text)}</p>
+          <p class="bh-note">You said: ${said} This is a suggestion, not a finding. Nothing changes unless you confirm it.</p>
+          <div class="bh-actions">
+            <button type="button" class="reminder-btn" data-action="bh-accept">Try this change</button>
+            <button type="button" class="reminder-btn quiet" data-action="bh-keep">Keep my current activity</button>
+            <button type="button" class="reminder-btn quiet" data-action="bh-reject">Not useful</button>
+          </div>
+        </div>`;
+    }
+    const iv = card.iv;
+    return `
+      <div class="bh-card" data-bh-id="${escapeHtml(iv.id)}" role="group" aria-label="Follow-up">
+        <p class="bh-kicker">Follow-up</p>
+        <p class="bh-title">${escapeHtml(changeSummary(iv))}</p>
+        <p class="bh-text">${escapeHtml(observedText(iv, iv.outcome.done, iv.outcome.total))}</p>
+        <p class="bh-note">This is what was observed. Other things may have played a part too.</p>
+        <p class="bh-text"><strong>Did this change make the activity easier?</strong></p>
+        <div class="bh-chips">${FEEDBACK.map(([k, l]) => chip('bh-feedback', k, l)).join('')}</div>
+        <div class="bh-foot"><button type="button" class="text-btn bh-skip" data-action="bh-feedback-skip">Skip</button></div>
+      </div>`;
+  }
+
+  function changeSummary(iv) {
+    if (iv.change) {
+      const f = iv.change.from, t = iv.change.to;
+      const parts = [];
+      if (f.name !== t.name) parts.push(`“${f.name}” → “${t.name}”`);
+      if (f.time !== t.time) parts.push(`${fmtClock(f.time)} → ${fmtClock(t.time)}`);
+      return `You changed ${parts.join(', ')} on ${fmtDayKey(dateKey(new Date(iv.startAt)))}.`;
+    }
+    return `You started a plan on ${fmtDayKey(dateKey(new Date(iv.startAt)))}: “${iv.planText}”.`;
+  }
+
+  /** The accepted plan, shown quietly under the activity's schedule. */
+  function planLineHtml(a) {
+    const p = planFor(a.id);
+    return p ? `<p class="activity-plan"><span>Plan</span> ${escapeHtml(p.text)}</p>` : '';
+  }
+
+  // ---------------------------------------------------------------- actions
+
+  function cardContext(el) {
+    const actEl = el.closest('[data-activity-id]');
+    const goalEl = el.closest('[data-goal-id]');
+    const cardEl = el.closest('[data-bh-id]');
+    if (!actEl || !goalEl || !cardEl) return null;
+    const goal = findGoal(goalEl.dataset.goalId);
+    const a = findActivity(goalEl.dataset.goalId, actEl.dataset.activityId);
+    if (!goal || !a) return null;
+    const r = record(goal, a);
+    const id = cardEl.dataset.bhId;
+    return { goal, a, r, el: cardEl, checkin: r.checkins.find((c) => c.id === id), iv: r.interventions.find((x) => x.id === id) };
+  }
+
+  /** Re-render only this activity (keeps scroll position and the goal summary animation). */
+  function refreshActivity(goal, a) {
+    const el = app.querySelector(`[data-activity-id="${CSS.escape(a.id)}"]`);
+    if (!el) return render();
+    cardCache = null;
+    el.outerHTML = renderActivity(goal, a);
+  }
+
+  /** The user answered the check-in: record it (as given), then offer one adjustment, if any applies. */
+  function answerCheckin(ctx, reason, other) {
+    const now = new Date();
+    const c = ctx.checkin;
+    if (!c || c.status !== 'open') return;
+    c.status = 'answered'; c.answeredAt = now.toISOString(); c.reason = reason;
+    if (other) c.other = other;
+    const adj = chooseAdjustment(ctx.r, ctx.a, reason, now);
+    if (adj) {
+      ctx.r.interventions.push(Object.assign({ id: uid(), checkinId: c.id, reason, other: other || undefined,
+        at: now.toISOString(), status: 'suggested' }, adj, adj.plan ? { plan: undefined, planOptions: adj.plan.options } : {}));
+    } else {
+      c.noSuggestion = true;
+    }
+    if (!saveInsight()) return;
+    refreshActivity(ctx.goal, ctx.a);
+    if (!adj) notice('Thanks. That’s noted in My Insights.');
+  }
+
+  function decide(ctx, status) {
+    const iv = ctx.iv;
+    if (!iv || iv.status !== 'suggested') return;
+    iv.status = status; iv.decidedAt = new Date().toISOString();
+    if (!saveInsight()) return;
+    refreshActivity(ctx.goal, ctx.a);
+    notice(status === 'rejected' ? 'Thanks. Achieved won’t suggest this again.' : 'Okay. Your activity stays as it is.');
+  }
+
+  /** Mark an adjustment as started and record what things looked like just before it. */
+  function startAdjustment(r, a, iv, extra) {
+    const now = new Date();
+    const before = opportunities(a, now).filter((o) => o.at < now.getTime()).slice(-BEHAVIOUR.evaluateAfter);
+    Object.assign(iv, { status: 'accepted', decidedAt: now.toISOString(), startAt: now.toISOString(),
+      baseline: rateOf(before) }, extra);
+    return saveInsight();
+  }
+
+  /** "Try this change": nothing changes until the user confirms it in this dialog. */
+  function acceptAdjustment(ctx) {
+    const { goal, a, r, iv } = ctx;
+    if (!iv || iv.status !== 'suggested') return;
+    if (iv.change) {
+      if (!isScheduled(a)) { notice('This activity no longer has a commitment time, so this change can’t be applied.'); return; }
+      const to = iv.change.to;
+      openSheet({
+        variant: 'alert',
+        className: 'bh-sheet',
+        title: 'Change this activity?',
+        message: `Your completed days and History stay exactly as they are. You can change it back any time with Edit Activity.`,
+        input: { value: to.name },
+        body: `
+          <div class="fields">
+            <div class="field">
+              <label class="field-label" for="bh-time">Commitment time</label>
+              <input id="bh-time" class="field-input" type="time" name="bh-time" value="${to.time}">
+            </div>
+            <p class="field-hint">Was ${escapeHtml(`“${a.name}” at ${fmtClock(a.time)}`)}.</p>
+          </div>`,
+        actions: [
+          {
+            label: 'Apply change', style: 'primary',
+            run: (name, root) => {
+              const tv = root.querySelector('[name="bh-time"]').value;
+              const time = isTime(tv) ? tv : a.time;
+              const from = { name: a.name, time: a.time };
+              if (name === a.name && time === a.time) { notice('Nothing was changed.'); return; }
+              if (!applyActivityChange(goal, a, name, { time, startDate: a.startDate }, { via: 'adjustment' })) return;
+              startAdjustment(r, a, iv, { change: { from, to: { name, time } } });
+              record(goal, a);
+              saveInsight();
+              render();
+              notice(`Changed. Achieved will look at the next ${word(BEHAVIOUR.evaluateAfter)} scheduled days.`);
+            },
+          },
+          { label: 'Cancel', style: 'cancel' },
+        ],
+      });
+      return;
+    }
+    // A plan: the commitment itself doesn't change; the user picks or writes the cue.
+    const options = iv.planOptions || [];
+    openSheet({
+      variant: 'alert',
+      className: 'bh-sheet',
+      title: iv.kind === 'anchor' ? 'Link it to something you already do' : iv.kind === 'environment' ? 'What will you change first?' : 'Your plan',
+      message: 'Pick one, or write your own. It appears under the activity as a reminder to yourself.',
+      input: { value: options.length === 1 ? options[0] : '', placeholder: iv.kind === 'anchor' ? 'e.g. After lunch' : 'Your plan' },
+      body: options.length > 1 ? `<div class="bh-chips bh-pick">${options.map((o) => chip('', o, o)).join('')}</div>` : '',
+      onMount: (root) => {
+        const input = root.querySelector('.sheet-input');
+        root.querySelectorAll('.bh-pick .bh-chip').forEach((b) => b.addEventListener('click', () => {
+          input.value = b.dataset.key;
+          input.dispatchEvent(new Event('input'));
+          root.querySelectorAll('.bh-pick .bh-chip').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+        }));
+      },
+      actions: [
+        {
+          label: 'Start', style: 'primary',
+          run: (text) => {
+            if (!startAdjustment(r, a, iv, { planText: text })) return;
+            r.plan = { text, interventionId: iv.id, at: iv.startAt };
+            saveInsight();
+            refreshActivity(goal, a);
+            notice(`Plan saved. Achieved will look at the next ${word(BEHAVIOUR.evaluateAfter)} scheduled days.`);
+          },
+        },
+        { label: 'Cancel', style: 'cancel' },
+      ],
+    });
+  }
+
+  function giveFeedback(ctx, answer) {
+    const iv = ctx.iv;
+    if (!iv || iv.status !== 'accepted') return;
+    const at = new Date().toISOString();
+    if (answer) iv.feedback = { answer, at }; else iv.feedbackSkippedAt = at;
+    if (!saveInsight()) return;
+    refreshActivity(ctx.goal, ctx.a);
+    if (answer) notice('Thanks. It’s in My Insights.');
+  }
+
+  function removePlan(goalId, activityId) {
+    const goal = findGoal(goalId);
+    const a = findActivity(goalId, activityId);
+    if (!goal || !a) return;
+    const r = record(goal, a);
+    if (!r.plan) return;
+    r.planRemovals.push({ at: new Date().toISOString(), text: r.plan.text });
+    r.plan = null;
+    if (saveInsight()) refreshActivity(goal, a);
+  }
+
+  /** Optional step after a new activity is added. Skippable; never shown on edit. */
+  function askObstacles(goal, activity, then) {
+    const done = () => { if (then) then(); };
+    openSheet({
+      variant: 'alert',
+      className: 'bh-sheet',
+      title: 'What might make this activity difficult?',
+      message: 'Understanding what gets in your way can help you make this activity easier to maintain.',
+      body: `
+        <div class="bh-chips bh-obstacles" role="group" aria-label="Possible obstacles">
+          ${OBSTACLES.map(([k, l]) => chip('', k, l, ' aria-pressed="false"')).join('')}
+        </div>
+        <input class="field-input bh-input" type="text" maxlength="${MAX_NAME}" placeholder="What else might get in the way? (optional)" aria-label="Something else" hidden>`,
+      onMount: (root) => {
+        const other = root.querySelector('.bh-input');
+        root.querySelectorAll('.bh-obstacles .bh-chip').forEach((b) => b.addEventListener('click', () => {
+          const on = b.getAttribute('aria-pressed') !== 'true';
+          b.setAttribute('aria-pressed', String(on));
+          if (b.dataset.key === 'other') { other.hidden = !on; if (on) other.focus(); }
+        }));
+      },
+      onDismiss: done,
+      actions: [
+        {
+          label: 'Save', style: 'primary',
+          run: (_, root) => {
+            const items = [...root.querySelectorAll('.bh-obstacles .bh-chip[aria-pressed="true"]')].map((b) => b.dataset.key);
+            const other = items.includes('other') ? cleanName(root.querySelector('.bh-input').value) : '';
+            record(goal, activity).obstacles = items.length
+              ? { at: new Date().toISOString(), items, other: other || undefined }
+              : { at: new Date().toISOString(), items: [], skipped: true };
+            saveInsight();
+            done();
+          },
+        },
+        {
+          label: 'Skip', style: 'cancel',
+          run: () => {
+            record(goal, activity).obstacles = { at: new Date().toISOString(), items: [], skipped: true };
+            saveInsight();
+            done();
+          },
+        },
+      ],
+    });
+  }
+
+  // ---------------------------------------------------------------- My Insights
+
+  const minutesIn = (name) => {
+    const m = name.match(/(\d+)\s*(min|mins|minute|minutes|hour|hours|hr|hrs)\b/i);
+    if (!m) return null;
+    return /^h/i.test(m[2]) ? Number(m[1]) * 60 : Number(m[1]);
+  };
+  const partOfDay = (time) => { const h = Number(time.slice(0, 2)); return h < 12 ? 'morning' : h < 17 ? 'afternoon' : 'evening'; };
+  const ofText = (x) => `${x.done} of ${x.total} scheduled days`;
+
+  /** Observations from the user's own data, only where there's enough of it. */
+  function observations(now = new Date()) {
+    const out = [];
+    const all = [];
+    for (const g of state.goals) for (const a of g.activities) all.push({ g, a, ops: opportunities(a, now) });
+    const min = BEHAVIOUR.insightMinOpportunities, diff = BEHAVIOUR.insightMinDifference;
+
+    // Morning / afternoon / evening.
+    const parts = {};
+    for (const x of all) for (const o of x.ops) (parts[partOfDay(o.time)] = parts[partOfDay(o.time)] || []).push(o);
+    const enough = Object.entries(parts).map(([k, ops]) => [k, rateOf(ops)]).filter(([, r]) => r.total >= min)
+      .sort((p, q2) => pct(q2[1]) - pct(p[1]));
+    if (enough.length >= 2) {
+      const [hi, lo] = [enough[0], enough[enough.length - 1]];
+      if (pct(hi[1]) - pct(lo[1]) >= diff) {
+        out.push(`You’ve completed your ${hi[0]} activities more consistently than your ${lo[0]} activities (${ofText(hi[1])}, compared with ${ofText(lo[1])}).`);
+      }
+    }
+
+    // Shorter / longer, where the name says how long.
+    const short = [], long = [];
+    for (const x of all) {
+      const m = minutesIn(x.a.name);
+      if (m == null) continue;
+      (m <= 15 ? short : long).push(...x.ops);
+    }
+    const s = rateOf(short), l = rateOf(long);
+    if (s.total >= min && l.total >= min && Math.abs(pct(s) - pct(l)) >= diff) {
+      out.push(pct(s) > pct(l)
+        ? `Your shorter activities (15 minutes or less) have been easier to maintain: ${ofText(s)}, compared with ${ofText(l)} for longer ones.`
+        : `Your longer activities have been completed more consistently than your shorter ones: ${ofText(l)}, compared with ${ofText(s)}.`);
+    }
+
+    // Before and after a change of commitment time.
+    for (const x of all) {
+      const changes = historyLog.events.filter((e) => e.activityId === x.a.id && e.category === 'commitment' && e.type === 'time-changed');
+      const ch = changes[changes.length - 1];
+      if (!ch) continue;
+      const t = Date.parse(ch.at);
+      const before = rateOf(x.ops.filter((o) => o.at < t)), after = rateOf(x.ops.filter((o) => o.at >= t));
+      const n = BEHAVIOUR.changeMinOpportunities;
+      if (before.total < n || after.total < n || Math.abs(pct(after) - pct(before)) < diff) continue;
+      out.push(`You’ve completed “${x.a.name}” ${pct(after) > pct(before) ? 'more' : 'less'} often since changing its time to ${fmtClock(ch.to)}: ${ofText(after)}, compared with ${ofText(before)} before.`);
+    }
+    return out;
+  }
+
+  /** Every record for one activity, newest first, each labelled by what kind of information it is. */
+  function behaviourEvents(id, a, now) {
+    const r = insight.activities[id];
+    const ev = [];
+    const push = (at, label, title, text, tone) => ev.push({ at, label, title, text, tone: tone || 'grey', n: ev.length });
+    if (r.obstacles) {
+      push(r.obstacles.at, 'You said', 'Possible obstacles',
+        r.obstacles.skipped ? 'Skipped when the activity was added.'
+          : r.obstacles.items.map((k) => (k === 'other' && r.obstacles.other ? `Something else: “${r.obstacles.other}”` : obstacleLabel(k))).join(' · '));
+    }
+    for (const c of r.checkins) {
+      push(c.shownAt, 'Observed', 'Check-in shown', `After ${word(c.count)} missed scheduled days in a row (${fmtDayKey(c.runStart)} – ${fmtDayKey(c.runEnd)}).`);
+      if (c.status === 'answered') {
+        push(c.answeredAt, 'You said', 'What got in the way', (c.reason === 'other' && c.other ? `“${c.other}”` : reasonLabel(c.reason)) +
+          (c.noSuggestion ? ' No adjustment was suggested.' : ''));
+      } else if (c.status === 'dismissed') {
+        push(c.answeredAt, 'You said', 'Check-in skipped', 'No answer given.');
+      }
+    }
+    for (const iv of r.interventions) {
+      push(iv.at, 'Suggestion', iv.question, iv.text);
+      if (iv.status === 'kept') push(iv.decidedAt, 'You said', 'Kept the current activity', '');
+      if (iv.status === 'rejected') push(iv.decidedAt, 'You said', 'Marked “Not useful”', 'This adjustment won’t be suggested again.');
+      if (iv.status === 'accepted') {
+        push(iv.startAt, 'Tested', 'Adjustment started', changeSummary(iv), 'green');
+        const evn = a ? evaluation(iv, a, now) : { ready: false, seen: 0, need: BEHAVIOUR.evaluateAfter };
+        const out = iv.outcome || (evn.ready ? evn : null);
+        if (out) push(iv.outcome ? iv.outcome.at : now.toISOString(), 'Observed', 'What happened next', observedText(iv, out.done, out.total) + ' An observed change, not proof of cause.');
+        else push(now.toISOString(), 'Observed', 'Still observing', a
+          ? `${evn.seen} of ${evn.need} scheduled days so far. Achieved waits for all ${word(evn.need)} before comparing.`
+          : 'The activity was deleted before there was enough to compare.');
+        if (iv.feedback) push(iv.feedback.at, 'You said', 'Did it make things easier?', feedbackLabel(iv.feedback.answer), iv.feedback.answer === 'much' || iv.feedback.answer === 'little' ? 'green' : 'grey');
+      }
+    }
+    for (const p of r.planRemovals) push(p.at, 'You said', 'Plan removed', `“${p.text}”`);
+    return ev.sort((x, y) => Date.parse(y.at) - Date.parse(x.at) || y.n - x.n);
+  }
+
+  function renderInsights() {
+    const now = new Date();
+    const obs = observations(now);
+    const tag = (label) => `<span class="tag bh-tag">${escapeHtml(label)}</span>`;
+    const obsHtml = obs.length
+      ? `<ol class="list">${obs.map((t) => `<li class="event"><div class="event-body"><p class="event-text">${tag('Observed')} ${escapeHtml(t)}</p></div></li>`).join('')}</ol>`
+      : '<p class="history-empty">Not enough to compare yet. Observations appear once there are enough scheduled days to compare fairly.</p>';
+
+    const ids = Object.keys(insight.activities);
+    const blocks = ids.map((id) => {
+      const r = insight.activities[id];
+      const g = findGoal(r.goalId);
+      const a = g ? g.activities.find((x) => x.id === id) : null;
+      const events = behaviourEvents(id, a, now);
+      if (!events.length) return '';
+      return `
+        <h3 class="date-head">${escapeHtml(a ? a.name : r.name || 'Activity')} · ${escapeHtml(g ? g.name : r.goalName || '')}${a ? '' : ' <span class="tag">Deleted</span>'}</h3>
+        <ol class="list events">${events.map((e) => `
+          <li class="event">
+            <span class="event-dot ${e.tone}" aria-hidden="true"></span>
+            <div class="event-body">
+              <p class="event-title">${tag(e.label)} ${escapeHtml(e.title)}</p>
+              ${e.text ? `<p class="event-text">${escapeHtml(e.text)}</p>` : ''}
+              <p class="event-meta">${fmtDate(e.at)} · ${fmtTime(e.at)}</p>
+            </div>
+          </li>`).join('')}
+        </ol>`;
+    }).join('');
+
+    return `
+      <h2 class="page-title">My Insights</h2>
+      <p class="page-sub">Based only on what you’ve recorded in Achieved. It stays on this device.</p>
+      <h3 class="date-head">Observations</h3>
+      ${obsHtml}
+      ${blocks || '<h3 class="date-head">Activity records</h3><p class="history-empty">Nothing recorded yet. Answers you give when adding an activity, or in a check-in, appear here.</p>'}
+      <p class="history-note">${tag('Observed')} from your completed and missed days · ${tag('You said')} your own answers · ${tag('Suggestion')} an idea to try, not a finding · ${tag('Tested')} an adjustment you chose to try.</p>
+      <div class="bh-clear"><button type="button" class="text-btn" data-action="bh-clear">Clear behavioural information</button></div>`;
+  }
+
+  function confirmClearInsights() {
+    openSheet({
+      title: 'Clear behavioural information?',
+      message: 'Possible obstacles, check-in answers, suggestions, plans and their outcomes will be permanently deleted from this device. Your activities, completed days and History are not affected.',
+      actions: [
+        {
+          label: 'Clear', style: 'destructive',
+          run: () => {
+            const prev = insight;
+            insight = { version: 1, clearedAt: new Date().toISOString(), activities: {} };
+            if (!saveInsight()) { insight = prev; return; }
+            render();
+            notice('Behavioural information cleared.');
+          },
+        },
+        { label: 'Cancel', style: 'cancel' },
+      ],
+    });
+  }
+
+  /** Handles the behavioural card's buttons; returns true when it handled the click. */
+  function behaviourAction(action, el) {
+    if (action === 'bh-clear') { confirmClearInsights(); return true; }
+    if (!action.startsWith('bh-')) return false;
+    const ctx = cardContext(el);
+    if (!ctx) return true;
+    switch (action) {
+      case 'bh-reason': answerCheckin(ctx, el.dataset.key); break;
+      case 'bh-other': {
+        const more = ctx.el.querySelector('.bh-more');
+        more.hidden = !more.hidden;
+        el.setAttribute('aria-pressed', String(!more.hidden));
+        if (!more.hidden) ctx.el.querySelector('.bh-input').focus({ preventScroll: true });
+        break;
+      }
+      case 'bh-other-send': answerCheckin(ctx, 'other', cleanName(ctx.el.querySelector('.bh-input').value) || undefined); break;
+      case 'bh-skip':
+        if (ctx.checkin && ctx.checkin.status === 'open') {
+          ctx.checkin.status = 'dismissed'; ctx.checkin.answeredAt = new Date().toISOString();
+          if (saveInsight()) refreshActivity(ctx.goal, ctx.a);
+        }
+        break;
+      case 'bh-accept': acceptAdjustment(ctx); break;
+      case 'bh-keep': decide(ctx, 'kept'); break;
+      case 'bh-reject': decide(ctx, 'rejected'); break;
+      case 'bh-feedback': giveFeedback(ctx, el.dataset.key); break;
+      case 'bh-feedback-skip': giveFeedback(ctx, null); break;
+    }
+    return true;
+  }
+
+  // ------------------------------------------------------------------------
   // Event delegation
   // ------------------------------------------------------------------------
 
@@ -2221,6 +3080,8 @@
     const activityEl = el.closest('[data-activity-id]');
     const goalId = goalEl && goalEl.dataset.goalId;
     const activityId = activityEl && activityEl.dataset.activityId;
+
+    if (behaviourAction(el.dataset.action, el)) return;
 
     switch (el.dataset.action) {
       case 'new-goal': return newGoal();

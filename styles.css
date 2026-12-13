@@ -1029,6 +1029,70 @@ input:focus-visible {
   color: var(--text-2);
 }
 
+/* ---------- Understand My Activity ---------- */
+.activity-plan {
+  margin: -4px 0 10px;
+  font-size: 13px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+.activity-plan span { color: var(--green); font-weight: 600; margin-right: 4px; }
+
+.bh-card {
+  margin-top: 12px;
+  padding: 12px 14px 8px;
+  border-radius: 14px;
+  background: var(--cell);
+  border: 1px solid var(--cell-border);
+}
+.bh-card p { margin: 0; overflow-wrap: anywhere; }
+.bh-kicker {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+.bh-title { margin-top: 4px !important; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+.bh-text { margin-top: 4px !important; font-size: 14px; color: var(--text); }
+.bh-note { margin-top: 6px !important; font-size: 12px; color: var(--text-2); }
+.bh-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.bh-chip {
+  min-height: 36px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--cell-border);
+  background: var(--card);
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.25;
+  text-align: left;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.bh-chip:active { opacity: 0.75; }
+.bh-chip[aria-pressed="true"] { border-color: var(--green-border); background: var(--green-tint); }
+.bh-more { margin-top: 2px; }
+.bh-more[hidden] { display: none; }
+.bh-row { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+.bh-card .field-input { min-height: 40px; padding: 8px 12px; font-size: 16px; background: var(--card); }
+.bh-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 6px; }
+.bh-actions .reminder-btn.quiet { border: 1px solid var(--cell-border); padding: 0 12px; }
+.bh-foot { display: flex; justify-content: flex-end; }
+.bh-skip { min-height: 36px; font-size: 14px; }
+
+/* Dialogs with chips may be taller than a small phone: let them scroll. */
+.bh-sheet .sheet { max-height: calc(100dvh - 2 * max(5vh, env(safe-area-inset-top) + 16px)); overflow-y: auto; }
+.sheet-root.alert.bh-sheet { padding-top: max(5vh, calc(env(safe-area-inset-top) + 16px)); }
+.bh-sheet .bh-chips { justify-content: center; margin-top: 14px; }
+.bh-sheet .bh-chip { background: var(--sheet-btn); border-color: transparent; }
+.bh-sheet .bh-chip[aria-pressed="true"] { border-color: var(--green-border); background: var(--green-tint); }
+.bh-sheet .bh-input { margin-top: 10px; }
+.bh-sheet .bh-input[hidden] { display: none; }
+
+.bh-tag { margin-left: 0; margin-right: 4px; vertical-align: 1px; }
+.bh-clear { margin: 18px 0 0; text-align: center; }
+.bh-clear .text-btn { color: var(--red); font-size: 15px; }
+
 /* ---------- Notice ---------- */
 
 .notice {
